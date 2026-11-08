@@ -11,9 +11,9 @@ Specs: ``odd/tasks/blender-transpose.md``.
 
 from __future__ import annotations
 
-from . import mapping, operators, prefs, props, ui
+from . import mapping, operators, prefs, props, transpose, ui
 
-_MODULES = (prefs, props, operators, mapping, ui)
+_MODULES = (prefs, props, operators, mapping, transpose, ui)
 
 
 def register() -> None:

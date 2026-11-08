@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import bpy
 
-from . import mapping, prefs, preview, props
+from . import mapping, prefs, preview, props, transpose
 
-__all__ = ["AIMATION_PT_transpose", "AIMATION_UL_captures"]
+__all__ = ["AIMATION_PT_transpose", "AIMATION_UL_captures", "AIMATION_UL_links"]
 
 
 class AIMATION_UL_captures(bpy.types.UIList):
@@ -26,6 +26,24 @@ class AIMATION_UL_captures(bpy.types.UIList):
     ):
         loaded = item.name == getattr(data, "capture_loaded", "")
         layout.label(text=item.name, icon="CHECKMARK" if loaded else "DOT")
+
+
+class AIMATION_UL_links(bpy.types.UIList):
+    """One row per mapped bone, with the mode its link drives (S6).
+
+    The mode lives in the row, next to the bone it belongs to: an animator
+    deciding "this foot takes the whole transform" is looking at that foot, not
+    at a separate settings panel.
+    """
+
+    bl_idname = "AIMATION_UL_links"
+
+    def draw_item(
+        self, context, layout, data, item, icon, active_data, active_propname, index, flt_flag
+    ):
+        row = layout.row(align=True)
+        row.label(text=item.name, icon="BONE_DATA")
+        row.prop(item, "mode", text="")
 
 
 class AIMATION_PT_transpose(bpy.types.Panel):
@@ -151,6 +169,27 @@ class AIMATION_PT_transpose(bpy.types.Panel):
         else:
             mapping_box.operator("aimation.map_bones", text="Map bones", icon="BONE_DATA")
 
+        bake_box = layout.box()
+        bake_box.label(text="Transpose", icon="ARMATURE_DATA")
+        if linked:
+            bake_box.template_list(
+                "AIMATION_UL_links",
+                "",
+                scene,
+                "mapping_items",
+                scene,
+                "mapping_index",
+                rows=4,
+            )
+        # The bake's own refusal is drawn before the button: a click that
+        # explains itself only afterwards reads as a broken tool (S9).
+        refusal = transpose.problem(scene)
+        if refusal:
+            bake_box.label(text=refusal, icon="ERROR")
+        # No icon on purpose: icon names resolve at draw time, so a wrong one
+        # fails only in front of the animator.
+        bake_box.operator("aimation.transpose", text="Transpose")
+
         message = props.status(scene)
         if message:
             layout.label(text=message, icon="INFO")
@@ -158,9 +197,11 @@ class AIMATION_PT_transpose(bpy.types.Panel):
 
 def register() -> None:
     bpy.utils.register_class(AIMATION_UL_captures)
+    bpy.utils.register_class(AIMATION_UL_links)
     bpy.utils.register_class(AIMATION_PT_transpose)
 
 
 def unregister() -> None:
     bpy.utils.unregister_class(AIMATION_PT_transpose)
+    bpy.utils.unregister_class(AIMATION_UL_links)
     bpy.utils.unregister_class(AIMATION_UL_captures)

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import bpy
 
-from . import captures
+from . import captures, retarget
 
 __all__ = [
     "PREVIEW_SCENE",
@@ -64,6 +64,11 @@ class MappingItem(bpy.types.PropertyGroup):
     cases and ``target_bone`` is empty for empties. Everything is keyed by
     plain names so the links survive capture reloads and rig renames report
     as missing instead of corrupting the row.
+
+    ``mode`` is the S6 decision per link: an IK target takes the whole
+    transform, a root control takes the captured displacement, everything else
+    is FK rotation only. ``mapping.link`` presets it; the animator can change it
+    afterwards from the links list.
     """
 
     name: bpy.props.StringProperty()  # type: ignore[valid-type]
@@ -73,6 +78,12 @@ class MappingItem(bpy.types.PropertyGroup):
             ("EMPTY", "Empty", "An empty object driving the rig"),
         ),
         default="BONE",
+    )
+    mode: bpy.props.EnumProperty(  # type: ignore[valid-type]
+        name="Mode",
+        description="Which parts of the captured transform this link drives",
+        items=retarget.MODES,
+        default="ROTATION",
     )
     object: bpy.props.StringProperty(  # type: ignore[valid-type]
         description="Name of the armature or empty object the control lives on"
@@ -283,6 +294,7 @@ def register() -> None:
     scene = bpy.types.Scene
     scene.capture_items = bpy.props.CollectionProperty(type=CaptureItem)  # type: ignore[attr-defined]
     scene.mapping_items = bpy.props.CollectionProperty(type=MappingItem)  # type: ignore[attr-defined]
+    scene.mapping_index = bpy.props.IntProperty(default=-1)  # type: ignore[attr-defined]
     scene.mapping_active = bpy.props.BoolProperty(default=False)  # type: ignore[attr-defined]
     scene.mapping_pending = bpy.props.StringProperty(  # type: ignore[attr-defined]
         default="",
@@ -322,6 +334,7 @@ def unregister() -> None:
         "mapping_pending",
         "mapping_active",
         "mapping_items",
+        "mapping_index",
         "target_rig",
         "preview_owner",
         "preview_rest",

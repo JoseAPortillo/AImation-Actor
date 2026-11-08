@@ -32,7 +32,7 @@ import bpy
 from bpy_extras import view3d_utils
 from mathutils import Vector
 
-from . import picking, preview, props
+from . import picking, preview, props, retarget
 
 __all__ = [
     "GREEN",
@@ -48,6 +48,7 @@ __all__ = [
     "link",
     "problem",
     "refresh_colours",
+    "resolves",
     "unlink",
 ]
 
@@ -147,7 +148,7 @@ def refresh_colours(owner) -> None:
             _paint(armature, bone.name, PENDING)
             continue
         item = props.link_of(owner, bone.name)
-        if item is not None and _resolves(item):
+        if item is not None and resolves(item):
             _paint(armature, bone.name, GREEN)
         else:
             _paint(armature, bone.name, GREY)
@@ -155,11 +156,16 @@ def refresh_colours(owner) -> None:
 
 def unresolved(owner) -> int:
     """How many links point at a control that is no longer in the file (S9)."""
-    return sum(1 for item in owner.mapping_items if not _resolves(item))
+    return sum(1 for item in owner.mapping_items if not resolves(item))
 
 
-def _resolves(item) -> bool:
-    """Whether the link's target control still exists under the stored name."""
+def resolves(item) -> bool:
+    """Whether the link's target control still exists under the stored name.
+
+    Public because the bake has to answer the same question before it writes
+    anything, and two answers to "does this link still point somewhere" would
+    eventually disagree (S9).
+    """
     if item.kind == "EMPTY":
         target = bpy.data.objects.get(item.object)
         return target is not None and target.type == "EMPTY"
@@ -192,15 +198,60 @@ def _paint(armature, bone_name: str, colour: tuple[float, float, float]) -> None
 
 
 def link(owner, bone: str, kind: str, object_name: str, target_bone: str = "") -> None:
-    """Store (or replace) ``bone``'s link to one rig control (S7)."""
+    """Store (or replace) ``bone``'s link to one rig control (S7).
+
+    A new — or retargeted — link gets its S6 mode preset: an IK target takes the
+    full transform, a capture root takes the captured displacement, everything
+    else is FK rotation. Re-picking the *same* target leaves the mode alone, so
+    an animator who changed it does not lose that choice to a stray re-link.
+    """
     item = props.link_of(owner, bone)
+    fresh = item is None
     if item is None:
         item = owner.mapping_items.add()
         item.name = bone
+    changed = (item.kind, item.object, item.target_bone) != (
+        kind,
+        object_name,
+        target_bone,
+    )
     item.kind = kind
     item.object = object_name
     item.target_bone = target_bone
+    if fresh or changed:
+        item.mode = _preset_mode(owner, bone, kind, object_name, target_bone)
     refresh_colours(owner)
+
+
+def _preset_mode(owner, bone: str, kind: str, object_name: str, target_bone: str) -> str:
+    """The S6 mode a link to this control should start in."""
+    source = preview.source_armature()
+    source_bone = None if source is None else source.pose.bones.get(bone)
+    # Parentless in the capture = the root control ("Main" in a refined FBX),
+    # which is the one link that carries the captured displacement.
+    source_is_root = source_bone is not None and source_bone.parent is None
+    rig = bpy.data.objects.get(object_name) if kind == "BONE" else None
+    has_ik = rig is not None and _carries_ik(rig, target_bone)
+    return retarget.mode_for(source_is_root, has_ik)
+
+
+def _carries_ik(rig, bone_name: str) -> bool:
+    """Whether ``bone_name`` is what an IK chain reaches for.
+
+    Real rigs put the constraint on the *shin* and target a separate ``foot_ik``
+    control (measured on the user's rig: ``MCH-shin_ik.L`` owns the constraint,
+    ``MCH-forearm_ik.L`` is its target), so a bone counts as IK when it either
+    carries an IK constraint itself or is the target/subtarget of one.
+    """
+    for pose_bone in rig.pose.bones:
+        for constraint in pose_bone.constraints:
+            if constraint.type != "IK":
+                continue
+            if pose_bone.name == bone_name:
+                return True
+            if constraint.target == rig and constraint.subtarget == bone_name:
+                return True
+    return False
 
 
 def unlink(owner, bone: str) -> bool:

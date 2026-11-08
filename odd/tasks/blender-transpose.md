@@ -108,8 +108,18 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
    Acceptance: each mapped pair is applied with the constant rest offset
    `O = R_source⁻¹ · R_target`; the bake writes keys only at the source's keyed
    frames (sparse, BEZIER); unmapped controls are untouched.
+   Interface settled by measurement (L22): the bake replaces the rig's action
+   with a new one named `<rig> Transposed`, keeps the previous action by
+   `use_fake_user`, and keys only the channels the link's mode owns
+   (`rotation_quaternion`/`rotation_euler` per `rotation_mode`, `location`);
+   bone scale is never keyed. "Untouched" is enforced at the value level: every
+   channel the bake does not own, on mapped and unmapped bones alike, is put
+   back to its pre-bake basis, because replacing the action would otherwise
+   freeze an unkeyed channel at whatever the last sampled frame left in it. Any
+   failure rolls all of it back and reports a named reason.
    Checks: pure `retarget_math` tests (rest-offset round trip, sparse frame
-   selection).
+   selection); headless smoke of the baked action's frames, channels and
+   untouched bones.
 
 6. **S6 — Per-link mode with IK detection.** A link transfers rotation,
    position, or both, because a control rig mixes FK and IK.
@@ -117,14 +127,15 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
    Acceptance: `ROTATION` (default), `POSITION`, `FULL`; a target bone carrying
    an `IK` constraint preselects `FULL`; root/COG mapping defaults to
    `POSITION` so captured root motion is not lost.
+   Measured refinement: real rigs put the constraint on the *shin*, not on the
+   `foot_ik` control the animator picks (user's `RocketGirl_V009.blend`:
+   `MCH-shin_ik.L/R`, `MCH-forearm_ik.L/R`), so a control counts as IK when it
+   either **carries** an `IK` constraint or is the `target`/`subtarget` of one.
+   The mode is preset when a link is new or its target changed; re-picking the
+   same control keeps the animator's own choice, and the panel's links list
+   exposes the per-row mode, so the preset is a default and never a lock.
    Checks: pure mode-resolution tests; headless smoke with a stubbed IK
    constraint.
-
-7. **S7 — Rig-agnostic targets.** A link target may be a bone or a plain object,
-   because poles are sometimes empties.
-   Acceptance: the pick step resolves bones of the target armature and objects
-   of type `EMPTY`; the stored reference records kind + name.
-   Checks: pure resolution tests.
 
 8. **S8 — The same table runs backwards.** The return bake writes the rig's
    edited animation back onto the production skeleton, so the application can
@@ -149,7 +160,7 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
 | T1 | S1, S2, S9 | inline | done | `f840ac3` (PR #9) — Add-on package: extension manifest, preferences, capture listing, preview scene, import/refresh into it, panel + UIList. RED/GREEN: pure `captures`/`clock` tests; `headless_smoke.py` checks the preview scene owns the only armature, the working scene owns none, and a missing folder/capture fails named. |
 | T2 | S1, S9 | inline | done | `964f8ea` + `3973574` + `2a719b7` (PR #9) — Viewer controls moved into the tool panel, the viewer window's own timeline plays/scrubs the capture, `Import Capture` single-file, capture-list `Remove`. Also `dccef35` (viewer animates, panel reachable from it) and `da89a8b` (legacy importer + `automatic_bone_orientation`). The timer clock, play button, frame slider and maximize toggle were removed by user decision (L14). RED/GREEN: `clock.frame_at` tests (advance, truncate, wrap, non-zero range start, no rate, empty and single-frame ranges); smoke checks the frame range/rate binding, the working scene restored to 24 fps / 1-250 / frame 7 after an import, and that removing a row never schedules a load of the row the clamp lands on. The window itself is a manual check. |
 | T3 | S4, S7 | inline | in progress | `a87a8a1` (PR #9) — Click-to-map surface: `picking.py` (pure ray↔segment picking, 10 RED->GREEN tests), `mapping.py` (session, grey/amber/green colours, link store, target-control choices, `map_bones`/`pick_target`/`finish_mapping`), the Mapping box + Target-rig field, the colour refresh on every capture load, and the S4/S7 acceptance rewrite. Route evidence: understood from L4 platform facts plus bounded reads; one independent piece of behavior, no Writer trigger reason. RED/GREEN: smoke 66 -> 91 checks, one mutation test per claimed hook (colour refresh on reload, pending amber, forced REST). Follow-up `00bea55` (PR #9, L18): the picker's list is frozen when the popup opens, `invoke` refuses an empty picker by name, and the Mapping box reports the control count or the blockage; smoke 91 -> 96 checks. **Reopened (L19):** the user's retest still shows an empty popup, so S4's acceptance is not met. L20 measured the real root cause and `b044320` fixes it: `from __future__ import annotations` in `mapping.py` turned the operator's `choice` annotation into a string, which Blender evaluates without this module's globals, so the `items` lambda raised `NameError: name '_items' is not defined` at every draw and Blender drew no rows; the future import is gone, two smoke checks guard the annotation shape and the callback's globals (smoke 96 -> 99 checks), and a GUI probe that invokes the operator now reports `NameError count: 0`. Still `in progress` until the user's interactive retest confirms the popup lists controls. L21 also lands the rig in the viewer for the session (`16a0333`: linked into `AImation Target`, forced `REST`, unlinked and restored on finish), so both changes await the same interactive retest. |
-| T4 | S5, S6 | inline | pending | Pure `retarget_math`, `Transpose` operator, sparse bake, root motion. |
+| T4 | S5, S6 | inline | done | `pending` — see L23. Transpose bake: `retarget.py` (pure: rest offset `O`, `T = S·O`, `S = T·O⁻¹`, per-link modes, `keyed_frames`), `tests/test_blender_addon_retarget.py` (21 cases green), `transpose.py` (`problem`, `keyed_frames`, `bake`, `AIMATION_OT_transpose`), `MappingItem.mode` + `scene.mapping_index`, `mapping.link` mode preset with `_carries_ik`, `resolves` made public, `AIMATION_UL_links` + the Transpose box. Route evidence: one understood unit, no Writer trigger reason; the math was settled by six throwaway bpy probes recorded in L22. RED/GREEN: smoke 103 -> 143 checks, mutation-tested (6 of 9 caught, the 3 that survived and why in L23), full pytest 526 green, `ruff check .` clean. Pending: the animator's interactive retest after the install sync. |
 | T5 | S8 | inline | pending | Return bake onto the production skeleton + export. |
 
 ## Log
@@ -662,4 +673,153 @@ L21 (2026-11-04, user-approved order: picker first, then the rig in the viewer) 
   decided and no new chain question is raised. Native assess over the same range
   returned tier **medium**, ``review_due: false`` (``under_budget``): the slice
   boundary stays at ``c09447f``.
+
+L22 (2026-11-06, user instruction verbatim: *"sigue con t4"*) —
+  **T4 (S5 + S6) is built in the working tree: math green, bake written, not yet
+  smoke-verified, not committed.** The session closed on the animator's request to
+  persist state, so this entry is the recovery point.
+  (a) **The math, measured before it was written.** Six throwaway ``bpy`` probes
+  (deleted afterwards, run under ``blender --background --factory-startup``)
+  settled every claim the bake leans on:
+  ``M_pose = M_parent_pose @ (M_parent_rest⁻¹ @ M_rest) @ M_basis`` holds exactly
+  (delta ``0.0``); ``PoseBone.matrix = desired`` reads back at delta ``0.0`` with a
+  rotated parent, with ``use_inherit_rotation = False``, with the object at 2x
+  scale, and across **all** ``inherit_scale`` modes (FULL/NONE/ALIGNED/AVERAGE/
+  NONE_LEGACY) — and ``pb.scale`` stays ``1.0`` in every one of them, which is why
+  the bake never keys scale. Zeroing ``matrix_basis``'s translation after that
+  setter keeps the world rotation to ``0.0`` deg and returns the head to its
+  parent-driven rest position: that is FK "rotate in place".
+  ``keyframe_insert`` works while the object lives only in a non-active scene and
+  auto-creates the action *and* its slot, which is why the bake detaches the old
+  action instead of assigning a hand-made one.
+  (b) **Two platform facts that would have silently broken it.** ``FCurve.
+  interpolation`` **does not exist** in 5.2.3 (``AttributeError``, the suggestion
+  is ``extrapolation``); interpolation lives on ``keyframe_points[i].
+  interpolation``, and the default there is already ``BEZIER``. And the **first**
+  posed read of a scene that is not the active one is stale: frame 0 came back
+  ``0.0436`` off, every later read ``0.000000``, in forward, backward and repeated
+  order, and without ``view_layers[0].update()`` reads are stale throughout. One
+  priming ``frame_set`` + ``update`` consumes it; ``transpose._show`` is that call.
+  A constrained bone's world readback does **not** match what was written (delta
+  ``1.0`` measured) because the constraint re-evaluates — correct behaviour, since
+  the bake keys the *basis* the constraint consumes.
+  (c) **Why ``retarget.py`` has no ``from __future__ import annotations``.** Not
+  the picker reason: ``dataclass`` resolves ``KW_ONLY`` through
+  ``sys.modules[cls.__module__]``, and a module loaded **by path** (what
+  ``tests/`` does for the add-on, whose ``__init__`` imports ``bpy``) is absent
+  from ``sys.modules``. With postponed annotations it raised ``AttributeError:
+  'NoneType' object has no attribute '__dict__'`` at import time, before a single
+  test ran. The note is in the file because the failure reads as a test-harness
+  bug otherwise.
+  (d) **What is in the tree.** ``blender_addon/aimation_transpose/retarget.py``
+  (pure: ``Rigid``, ``offset``/``transfer``/``restore``, ``mode_for``,
+  ``wants_rotation``/``wants_position``, ``keyed_frames``, ``MODES``) with
+  ``tests/test_blender_addon_retarget.py`` — **21 cases green**, and three
+  mutations each caught by exactly the intended tests: ``offset`` operand order
+  (2 tests), ``restore`` using ``O⁻¹`` on the left instead of the right (2 tests),
+  ``keyed_frames`` truncating instead of rounding (1 test). ``transpose.py``
+  (``problem``, ``keyed_frames``, ``bake``, ``AIMATION_OT_transpose``), plus
+  ``MappingItem.mode`` and ``scene.mapping_index`` in ``props.py``, the mode preset
+  with ``_carries_ik`` and ``resolves`` made public in ``mapping.py``, the
+  ``AIMATION_UL_links`` list and the Transpose box in ``ui.py``, and
+  ``transpose`` in ``_MODULES``.
+  (e) **Two refusals the spec did not name, added because silence is S9.** An empty
+  target is refused by name for the bake (S7's empty support is the *picker's*; a
+  pose-bone bake cannot key an empty), and a link whose stored object is no longer
+  the picked rig is refused rather than baking into a rig the panel does not show.
+  Axis-angle bones are refused for any rotation-owning mode: that channel is not
+  one the bake can key.
+  (f) **Doc defect fixed on the way.** ``S7`` was present **twice** in
+  ``## Specs`` (a fuller block and a thinner duplicate), so any reference by
+  ``S7`` was ambiguous for a subagent. The duplicate is gone; ``S5`` and ``S6``
+  now carry the interface settled above.
+  Evidence so far: ``ruff check .`` clean. ``ruff format --check`` is **not** this
+  repo's gate — ``props.py``, ``mapping.py`` and ``ui.py`` already differed from it
+  at ``HEAD``, and 52 files repo-wide do, so the new modules follow the package's
+  existing style instead. Full pytest and the headless smoke have **not** been run
+  since these edits.
+  Risk line for the unit: ``Risk: 1`` — it writes animation into the animator's
+  rig and replaces the rig's action, so a wrong bake destroys work that is not
+  otherwise recoverable; that is why the rollback restores the previous action,
+  every pre-bake basis, and removes the half-built action, and why the bake keeps
+  the previous action with ``use_fake_user``.
+  Remaining, in order: extend ``blender_addon/tests/headless_smoke.py`` (103 ->
+  ~122 checks; the anchor being a **twin armature sharing ``source.data``**, which
+  makes ``O`` the identity so the baked poses must equal the source's at every
+  frame, plus rest-frame identity, ``T(f2)·T(f1)⁻¹ == S(f2)·S(f1)⁻¹``, keys only at
+  source frames, BEZIER, ``POSITION`` for a parentless root, ``FULL`` for an IK
+  stub, an unmapped bone untouched, each refusal by name, fake-user retention, the
+  clock restore, and the operator registration); then full pytest, the work-unit
+  commit, ``gentle-ai review assess`` over it, the user's install-directory and zip
+  re-sync, and one Blender restart plus the interactive retest the animator has
+  been doing after every sync.
+  Delivery: the open slice still starts at ``c09447f``; nothing of this is committed,
+  so it holds no new boundary.
+
+L23 (2026-11-08, user instruction verbatim: *"Retoma donde nos quedamos"*) —
+  **T4 verified and committed: the bake is green headless.**
+  (a) **The smoke grew 103 -> 143 checks**, built on two fixtures that make the
+  formula falsifiable:
+  ``twin`` shares the capture's armature data, so ``O`` is the identity and every
+  baked local rotation must equal the capture's own; ``mirror`` is a hand-built
+  rig whose bones point along +X instead of the capture's -Y, so ``O`` is a real
+  rotation that does **not** commute with the capture's X-axis spin. Covered:
+  every refusal by name (unbound window, no rig, non-armature, nothing mapped,
+  an all-empty mapping, a vanished control, a link pointing at another rig,
+  axis-angle, two links on one control, no capture); the five S6 presets
+  (root -> ``POSITION``, FK -> ``ROTATION``, IK target -> ``FULL``, IK carrier ->
+  ``FULL``, and a re-pick keeping the animator's own mode); and the bake itself —
+  action named ``<rig> Transposed``, previous action kept with ``use_fake_user``,
+  keys only on the capture's frames, all ``BEZIER``, the twin's channels equal to
+  the capture's component-wise, an identity basis on the capture's rest frame,
+  the root keying location and never rotation, an FK link keying rotation and
+  never location, the clock restored; on the mirror, the identity basis at the
+  rest frame (the anchor of ``S_rest · O == R_target_rest``), the root at its own
+  rest position, ``B_target(f) = O⁻¹ · B_source(f) · O`` per bone, a fixture check
+  that the bind really turns the basis (> 0.1) so the conjugation cannot pass
+  vacuously, and an unmapped control keeping its pose and getting no keys.
+  (b) **Measured platform fact, wider than L10's note.** Reading the *evaluated
+  pose* is unreliable in ``--background`` for **both** scenes, not just the
+  non-active one: the capture's Pelvis at frame 10 read back as ``-90°`` instead
+  of ``45°`` and the mirror's as ``135°``, i.e. garbage in both. That killed the
+  first version of the "the motion arrives" check (drift ``21.5``) and the fix was
+  to prove the claim where it is exact — on the fcurves — via the algebraic form
+  ``B_target = O⁻¹ · B_source · O``, which is what ``T = S·O`` reduces to once
+  both poses are written through Blender's pose relation. Worth keeping: this is
+  the third time a channel-level formulation beat a depsgraph read here.
+  (c) **Mutation-tested, 9 mutations, 6 caught by exactly their intended checks:**
+  offset operand order (rest anchor + both conjugations), ``transfer`` -> ``restore``
+  (same three), mode ownership ignored (the two channel checks), no
+  ``use_fake_user`` (previous-action retention), ``LINEAR`` keys (the BEZIER
+  check), IK preset never ``FULL`` (both preset checks).
+  **Three survived, and that is recorded rather than papered over:**
+  1. *Clock not restored* — the redundant ``owner.preview_frame = saved["clock"]``
+     is masked by the preview scene's own frame-change handler (``show_frame``
+     fires it, and the handler writes the clock back), so the **outcome** the
+     check pins is restored either way and that line is not independently
+     observable. The outcome is what the animator can see, so the check stays.
+  2. *FK rotate-in-place skipped* (the ``matrix_basis`` translation zeroing) — its
+     effect is a **world position** of children, readable only from the evaluated
+     pose, which (b) proves untrustworthy headless; the final channels are
+     identical because ``_prune`` restores the FK location and only rotation is
+     keyed. Honest limit: the zeroing is measured (L22) and documented, not
+     smoke-proven.
+  3. *Unmapped bones not restored* — the fixture's unmapped control is never
+     written during the bake, so "restored" and "never touched" are
+     indistinguishable there. The branch stays because S5 names it and it protects
+     a future bake that writes more; the check proves the acceptance, not that
+     line.
+  (d) **Evidence:** smoke **143 checks green**; ``ruff check .`` clean; full pytest
+  **526 tests** — one full run green (exit 0) and a second run failing only
+  ``tests/test_ai_hmr2_adapter.py::test_a_timed_out_worker_is_terminated_not_orphaned``,
+  the known flaky HMR2 worker-termination family that L21 already reproduced at
+  the pre-session commit ``5a4b610``, unrelated to the add-on.
+  (e) **Risk: item 1** — the bake writes animation into the animator's rig and
+  replaces its action, so a wrong bake destroys work that is not otherwise
+  recoverable; that is why the rollback restores the previous action, every
+  pre-bake basis and removes the half-built action, and why the previous action is
+  kept with ``use_fake_user``.
+  Remaining: the user's install-directory and zip re-sync, one Blender restart, and
+  the interactive retest — which is also still the pending confirmation for L20's
+  picker fix and L21's rig-in-viewer.
 

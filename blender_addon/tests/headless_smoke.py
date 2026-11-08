@@ -34,7 +34,15 @@ for _entry in (str(REPO), str(REPO / "blender_addon")):
 
 import aimation_transpose as addon  # noqa: E402
 import bpy  # noqa: E402
-from aimation_transpose import mapping, operators, preview, props, ui  # noqa: E402
+import mathutils  # noqa: E402
+from aimation_transpose import (  # noqa: E402
+    mapping,
+    operators,
+    preview,
+    props,
+    transpose,
+    ui,
+)
 
 from aimation_actor.adapters.io.fbx import binary, document  # noqa: E402
 from aimation_actor.core.models import (  # noqa: E402
@@ -184,6 +192,33 @@ def interpolations(action) -> set[str]:
                 for fcurve in bag.fcurves:
                     found.update(point.interpolation for point in fcurve.keyframe_points)
     return found
+
+
+def key_frames(action, data_path: str) -> set[int]:
+    """Every frame one transform property is keyed at, as integer frames."""
+    frames = set()
+    for fcurve in channel_values(action, data_path).values():
+        frames.update(int(round(point.co[0])) for point in fcurve.keyframe_points)
+    return frames
+
+
+def same_quaternion(values, expected) -> bool:
+    """Whether two quaternions are the same rotation.
+
+    ``q`` and ``-q`` describe the same rotation and ``Matrix.to_quaternion`` is
+    free to return either sign, so both are accepted. Values are compared after
+    ``sample``'s rounding to four decimals, hence the tolerance.
+    """
+    if len(values) != len(expected):
+        return False
+    direct = max(abs(a - b) for a, b in zip(values, expected, strict=True))
+    flipped = max(abs(a + b) for a, b in zip(values, expected, strict=True))
+    return min(direct, flipped) <= 5e-4
+
+
+def same_rotation(left: dict, right: dict, frame: int) -> bool:
+    """Whether two quaternion channels carry the same rotation at ``frame``."""
+    return same_quaternion(sample(left, frame), sample(right, frame))
 
 
 def main() -> None:
@@ -745,6 +780,362 @@ def main() -> None:
         )
         is None,
     )
+
+    # -- S5/S6: the transpose bake ------------------------------------------ #
+    # A bake fixture needs real motion: `c_other.fbx` keys identity rotations, so
+    # nothing would move and "the pose arrived" would pass on a bake that wrote
+    # nothing at all. `b_take.fbx` spins every joint 0 / 45 / 90 degrees.
+    ok, message = preview.load_capture(scene, "b_take.fbx", str(folder))
+    check("the bake fixture loads a capture with motion", ok, message)
+    source = preview.source_armature()
+    check(
+        "the bake reads the frames the capture actually keys",
+        source is not None and transpose.keyed_frames(source) == (0, 10, 20),
+        str(None if source is None else transpose.keyed_frames(source)),
+    )
+
+    # Two rigs, for two different claims:
+    #   * `twin` shares the capture's armature data, so its rest matrices are the
+    #     capture's and the offset O is the identity — the baked pose must equal
+    #     the capture's, component for component.
+    #   * `mirror` has deliberately different rest orientations, so O is real:
+    #     the capture's *rest* pose must still land exactly on the rig's rest
+    #     pose (an identity basis at that frame), and the motion must transfer
+    #     unchanged.
+    twin = bpy.data.objects.new("Twin Rig", source.data)
+    scene.collection.objects.link(twin)
+
+    mirror_data = bpy.data.armatures.new("Mirror Rig")
+    mirror = bpy.data.objects.new("Mirror Rig", mirror_data)
+    scene.collection.objects.link(mirror)
+    bpy.context.view_layer.objects.active = mirror
+    bpy.ops.object.mode_set(mode="EDIT")
+    mirror_main = mirror_data.edit_bones.new("Main")
+    mirror_main.head = (0.0, 0.0, 0.0)
+    mirror_main.tail = (30.0, 0.0, 0.0)
+    mirror_pelvis = mirror_data.edit_bones.new("Pelvis")
+    mirror_pelvis.head = (30.0, 0.0, 0.0)
+    mirror_pelvis.tail = (60.0, 0.0, 0.0)
+    mirror_pelvis.parent = mirror_main
+    mirror_ankle = mirror_data.edit_bones.new("L_Ankle")
+    mirror_ankle.head = (60.0, 0.0, 0.0)
+    mirror_ankle.tail = (70.0, 0.0, 10.0)
+    mirror_ankle.parent = mirror_pelvis
+    for spare in ("shin_ik", "ik_carrier"):
+        spare_bone = mirror_data.edit_bones.new(spare)
+        spare_bone.head = (20.0, 0.0, 0.0)
+        spare_bone.tail = (20.0, 10.0, 0.0)
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    # S9: every reason the bake cannot run is named before the button is pressed.
+    check(
+        "the bake refuses a window with no working scene",
+        "working scene" in transpose.problem(None),
+        transpose.problem(None),
+    )
+    kept_rig = scene.target_rig
+    scene.target_rig = None
+    check(
+        "the bake refuses without a target rig, by name",
+        "rig" in transpose.problem(scene).lower(),
+        transpose.problem(scene),
+    )
+    scene.target_rig = ctrl
+    check(
+        "the bake refuses a target that is not an armature",
+        "not an armature" in transpose.problem(scene),
+        transpose.problem(scene),
+    )
+    scene.target_rig = twin
+    check(
+        "the bake refuses with nothing mapped",
+        "Map at least one" in transpose.problem(scene),
+        transpose.problem(scene),
+    )
+    mapping.link(scene, "Main", "EMPTY", ctrl.name)
+    check(
+        "the bake refuses a mapping made only of empties",
+        "empty object" in transpose.problem(scene),
+        transpose.problem(scene),
+    )
+    scene.mapping_items.clear()
+    mapping.link(scene, "L_Ankle", "BONE", twin.name, "ghost_bone")
+    check(
+        "the bake refuses a link whose control is gone",
+        "missing control" in transpose.problem(scene),
+        transpose.problem(scene),
+    )
+    scene.mapping_items.clear()
+    mapping.link(scene, "L_Ankle", "BONE", kept_rig.name, "hand_ik")
+    check(
+        "the bake refuses a link that points at another rig",
+        f"not at {twin.name}" in transpose.problem(scene),
+        transpose.problem(scene),
+    )
+    scene.mapping_items.clear()
+    mapping.link(scene, "Pelvis", "BONE", twin.name, "Pelvis")
+    twin.pose.bones["Pelvis"].rotation_mode = "AXIS_ANGLE"
+    check(
+        "the bake refuses an axis-angle control, by name",
+        "axis-angle" in transpose.problem(scene),
+        transpose.problem(scene),
+    )
+    twin.pose.bones["Pelvis"].rotation_mode = "QUATERNION"
+    mapping.link(scene, "L_Ankle", "BONE", twin.name, "Pelvis")
+    check(
+        "the bake refuses two links driving one control",
+        "both drive" in transpose.problem(scene),
+        transpose.problem(scene),
+    )
+    scene.mapping_items.clear()
+    source[props.SOURCE_MARKER] = False
+    check(
+        "the bake refuses without a loaded capture, by name",
+        "No capture" in transpose.problem(scene),
+        transpose.problem(scene),
+    )
+    source[props.SOURCE_MARKER] = True
+
+    # S6: the mode a *new* link starts in, and the animator's choice surviving a
+    # re-pick of the same control.
+    mapping.link(scene, "Main", "BONE", twin.name, "Main")
+    check(
+        "a capture root link starts in POSITION mode",
+        props.link_of(scene, "Main").mode == "POSITION",
+        props.link_of(scene, "Main").mode,
+    )
+    mapping.link(scene, "Pelvis", "BONE", twin.name, "Pelvis")
+    check(
+        "an FK link starts in ROTATION mode",
+        props.link_of(scene, "Pelvis").mode == "ROTATION",
+        props.link_of(scene, "Pelvis").mode,
+    )
+    # Real rigs put the constraint on the shin and point it at the control the
+    # animator picks, so both ends of that relation count as IK.
+    ik = mirror.pose.bones["ik_carrier"].constraints.new("IK")
+    ik.target = mirror
+    ik.subtarget = "shin_ik"
+    mapping.link(scene, "L_Ankle", "BONE", mirror.name, "shin_ik")
+    check(
+        "a control an IK chain reaches for starts in FULL mode",
+        props.link_of(scene, "L_Ankle").mode == "FULL",
+        props.link_of(scene, "L_Ankle").mode,
+    )
+    mapping.link(scene, "L_Ankle", "BONE", mirror.name, "ik_carrier")
+    check(
+        "a control carrying an IK constraint starts in FULL mode",
+        props.link_of(scene, "L_Ankle").mode == "FULL",
+        props.link_of(scene, "L_Ankle").mode,
+    )
+    props.link_of(scene, "L_Ankle").mode = "ROTATION"
+    mapping.link(scene, "L_Ankle", "BONE", mirror.name, "ik_carrier")
+    check(
+        "re-picking the same control keeps the animator's mode",
+        props.link_of(scene, "L_Ankle").mode == "ROTATION",
+        props.link_of(scene, "L_Ankle").mode,
+    )
+    mirror.pose.bones["ik_carrier"].constraints.remove(ik)
+
+    # S5: the bake onto the twin. O is the identity here, so every baked local
+    # rotation must be the capture's own.
+    scene.mapping_items.clear()
+    scene.target_rig = twin
+    mapping.link(scene, "Main", "BONE", twin.name, "Main")
+    mapping.link(scene, "Pelvis", "BONE", twin.name, "Pelvis")
+    mapping.link(scene, "L_Ankle", "BONE", twin.name, "L_Ankle")
+    # A rig that already carries animation: replacing its action must not throw
+    # the animator's work away.
+    twin.pose.bones["Main"].keyframe_insert("location", frame=5)
+    previous = twin.animation_data.action
+    scene.preview_frame = 7
+    ok, message = transpose.bake(scene)
+    check("the bake keys the capture onto the rig", ok, message)
+    fresh = twin.animation_data.action if twin.animation_data else None
+    check(
+        "the bake names its action after the rig",
+        fresh is not None and fresh.name == "Twin Rig Transposed",
+        str(None if fresh is None else fresh.name),
+    )
+    check(
+        "the previous action is kept, not destroyed",
+        previous is not None
+        and bpy.data.actions.get(previous.name) is previous
+        and previous.use_fake_user is True,
+        str(previous),
+    )
+    check(
+        "the rig plays the baked action, not the old one",
+        fresh is not None and fresh is not previous,
+    )
+    check(
+        "the bake restores the animator's clock",
+        scene.preview_frame == 7 and preview.preview_scene().frame_current == 7,
+        f"{scene.preview_frame}/{preview.preview_scene().frame_current}",
+    )
+    check(
+        "the bake keys only the frames the capture keys",
+        fresh is not None
+        and key_frames(fresh, 'pose.bones["Pelvis"].rotation_quaternion') == {0, 10, 20},
+        str(
+            None
+            if fresh is None
+            else sorted(key_frames(fresh, 'pose.bones["Pelvis"].rotation_quaternion'))
+        ),
+    )
+    check(
+        "every baked key is BEZIER",
+        fresh is not None and interpolations(fresh) == {"BEZIER"},
+        str(None if fresh is None else sorted(interpolations(fresh))),
+    )
+    original = source.animation_data.action
+    for bone in ("Pelvis", "L_Ankle"):
+        path = f'pose.bones["{bone}"].rotation_quaternion'
+        baked = channel_values(fresh, path) if fresh is not None else {}
+        captured = channel_values(original, path)
+        check(
+            f"the twin's baked {bone} carries the capture's rotation",
+            bool(baked)
+            and all(same_rotation(baked, captured, frame) for frame in (0, 10, 20)),
+            f"{sample(baked, 10) if baked else None} vs {sample(captured, 10)}",
+        )
+    check(
+        "the capture's rest frame bakes an identity basis",
+        fresh is not None
+        and same_quaternion(
+            sample(channel_values(fresh, 'pose.bones["Pelvis"].rotation_quaternion'), 0),
+            (1.0, 0.0, 0.0, 0.0),
+        ),
+    )
+    root_location = (
+        channel_values(fresh, 'pose.bones["Main"].location') if fresh is not None else {}
+    )
+    check(
+        "a root link keys position and never rotation",
+        bool(root_location)
+        and fresh is not None
+        and not channel_values(fresh, 'pose.bones["Main"].rotation_quaternion'),
+        str(sorted(root_location)),
+    )
+    check(
+        "the root's keys land on the capture's frames too",
+        fresh is not None and key_frames(fresh, 'pose.bones["Main"].location') == {0, 10, 20},
+        str(
+            None
+            if fresh is None
+            else sorted(key_frames(fresh, 'pose.bones["Main"].location'))
+        ),
+    )
+    check(
+        "an FK link keys rotation and never position",
+        fresh is not None
+        and bool(channel_values(fresh, 'pose.bones["Pelvis"].rotation_quaternion'))
+        and not channel_values(fresh, 'pose.bones["Pelvis"].location'),
+    )
+
+    # S5/S6 on a rig whose bind pose differs: this is what O is for.
+    scene.mapping_items.clear()
+    scene.target_rig = mirror
+    mapping.link(scene, "Main", "BONE", mirror.name, "Main")
+    mapping.link(scene, "Pelvis", "BONE", mirror.name, "Pelvis")
+    mapping.link(scene, "L_Ankle", "BONE", mirror.name, "L_Ankle")
+    # An unmapped control the animator had posed by hand before pressing the
+    # button: the bake must leave it exactly as it was (S5).
+    untouched = (math.cos(math.radians(15.0)), 0.0, 0.0, math.sin(math.radians(15.0)))
+    mirror.pose.bones["shin_ik"].rotation_mode = "QUATERNION"
+    mirror.pose.bones["shin_ik"].rotation_quaternion = untouched
+    ok, message = transpose.bake(scene)
+    check("the bake works onto a rig whose rest pose differs", ok, message)
+    mirrored = mirror.animation_data.action if mirror.animation_data else None
+    rest_landed = True
+    for bone in ("Pelvis", "L_Ankle"):
+        path = f'pose.bones["{bone}"].rotation_quaternion'
+        channels = channel_values(mirrored, path) if mirrored is not None else {}
+        rest_landed = rest_landed and bool(channels) and same_quaternion(
+            sample(channels, 0), (1.0, 0.0, 0.0, 0.0)
+        )
+    check(
+        "the capture's rest pose lands exactly on the other rig's rest pose",
+        rest_landed,
+    )
+    mirror_root = (
+        channel_values(mirrored, 'pose.bones["Main"].location')
+        if mirrored is not None
+        else {}
+    )
+    check(
+        "the other rig's root sits at its own rest position on that frame",
+        bool(mirror_root) and sample(mirror_root, 0) == (0.0, 0.0, 0.0),
+        str(sample(mirror_root, 0) if mirror_root else None),
+    )
+    check(
+        "an unmapped control keeps the pose it had before the bake",
+        all(
+            abs(a - b) <= 1e-5
+            for a, b in zip(
+                tuple(mirror.pose.bones["shin_ik"].rotation_quaternion),
+                untouched,
+                strict=True,
+            )
+        ),
+        str(tuple(mirror.pose.bones["shin_ik"].rotation_quaternion)),
+    )
+    check(
+        "an unmapped control is not keyed by the bake",
+        mirrored is not None
+        and not channel_values(mirrored, 'pose.bones["shin_ik"].rotation_quaternion'),
+    )
+
+    # The motion, not the bind. The evaluated pose of either scene is not
+    # dependable in --background (the first read lags and later ones can freeze —
+    # the same reason the viewer's motion is pinned on the fcurves), so the claim
+    # is proven where it is exact: on the channels. Writing T = S·O through
+    # Blender's pose relation reduces it to
+    #
+    #     B_target(f) = O⁻¹ · B_source(f) · O,   O = R_source_rest⁻¹ · R_target_rest
+    #
+    # — the capture's basis, conjugated by the link's own offset. With the twin
+    # (O = identity) that is plain equality, which the checks above prove; here
+    # the bind differs, so the conjugation is what has to hold.
+    convert = mirror.matrix_world.inverted() @ source.matrix_world
+
+    def rest_rotation(pose_bone, space=None):
+        rest = pose_bone.bone.matrix_local
+        return (space @ rest if space is not None else rest).to_quaternion()
+
+    for bone in ("Pelvis", "L_Ankle"):
+        path = f'pose.bones["{bone}"].rotation_quaternion'
+        link_offset = rest_rotation(source.pose.bones[bone], convert).inverted() @ (
+            rest_rotation(mirror.pose.bones[bone])
+        )
+        baked = channel_values(mirrored, path) if mirrored is not None else {}
+        captured = channel_values(original, path)
+
+        def expected(frame, offset=link_offset, channels=captured):
+            return tuple(
+                offset.inverted() @ mathutils.Quaternion(sample(channels, frame)) @ offset
+            )
+
+        check(
+            f"the other rig's {bone} carries the capture's pose turned by its own bind",
+            bool(baked)
+            and all(
+                same_quaternion(sample(baked, frame), expected(frame)) for frame in (10, 20)
+            ),
+            f"{sample(baked, 10) if baked else None} vs {expected(10)}",
+        )
+        # The fixture has to be able to fail: if the offset commuted with the
+        # capture's rotation the conjugation would be the identity, and the check
+        # above would pass on a bake that ignored O entirely.
+        check(
+            f"the other rig's {bone} bind really turns the basis",
+            max(
+                abs(left - right)
+                for left, right in zip(expected(10), sample(captured, 10), strict=True)
+            )
+            > 0.1,
+            str(expected(10)),
+        )
+    check("the transpose operator is registered", registered("transpose"))
 
     # -- the viewer's write surface ----------------------------------------- #
     # `open_window` only runs interactively, and that is exactly where the first
