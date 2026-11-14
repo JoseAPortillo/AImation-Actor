@@ -160,7 +160,7 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
 | T1 | S1, S2, S9 | inline | done | `f840ac3` (PR #9) — Add-on package: extension manifest, preferences, capture listing, preview scene, import/refresh into it, panel + UIList. RED/GREEN: pure `captures`/`clock` tests; `headless_smoke.py` checks the preview scene owns the only armature, the working scene owns none, and a missing folder/capture fails named. |
 | T2 | S1, S9 | inline | done | `964f8ea` + `3973574` + `2a719b7` (PR #9) — Viewer controls moved into the tool panel, the viewer window's own timeline plays/scrubs the capture, `Import Capture` single-file, capture-list `Remove`. Also `dccef35` (viewer animates, panel reachable from it) and `da89a8b` (legacy importer + `automatic_bone_orientation`). The timer clock, play button, frame slider and maximize toggle were removed by user decision (L14). RED/GREEN: `clock.frame_at` tests (advance, truncate, wrap, non-zero range start, no rate, empty and single-frame ranges); smoke checks the frame range/rate binding, the working scene restored to 24 fps / 1-250 / frame 7 after an import, and that removing a row never schedules a load of the row the clamp lands on. The window itself is a manual check. |
 | T3 | S4, S7 | inline | in progress | `a87a8a1` (PR #9) — Click-to-map surface: `picking.py` (pure ray↔segment picking, 10 RED->GREEN tests), `mapping.py` (session, grey/amber/green colours, link store, target-control choices, `map_bones`/`pick_target`/`finish_mapping`), the Mapping box + Target-rig field, the colour refresh on every capture load, and the S4/S7 acceptance rewrite. Route evidence: understood from L4 platform facts plus bounded reads; one independent piece of behavior, no Writer trigger reason. RED/GREEN: smoke 66 -> 91 checks, one mutation test per claimed hook (colour refresh on reload, pending amber, forced REST). Follow-up `00bea55` (PR #9, L18): the picker's list is frozen when the popup opens, `invoke` refuses an empty picker by name, and the Mapping box reports the control count or the blockage; smoke 91 -> 96 checks. **Reopened (L19):** the user's retest still shows an empty popup, so S4's acceptance is not met. L20 measured the real root cause and `b044320` fixes it: `from __future__ import annotations` in `mapping.py` turned the operator's `choice` annotation into a string, which Blender evaluates without this module's globals, so the `items` lambda raised `NameError: name '_items' is not defined` at every draw and Blender drew no rows; the future import is gone, two smoke checks guard the annotation shape and the callback's globals (smoke 96 -> 99 checks), and a GUI probe that invokes the operator now reports `NameError count: 0`. Still `in progress` until the user's interactive retest confirms the popup lists controls. L21 also lands the rig in the viewer for the session (`16a0333`: linked into `AImation Target`, forced `REST`, unlinked and restored on finish), so both changes await the same interactive retest. |
-| T4 | S5, S6 | inline | done | `513ab00` — see L23. Transpose bake: `retarget.py` (pure: rest offset `O`, `T = S·O`, `S = T·O⁻¹`, per-link modes, `keyed_frames`), `tests/test_blender_addon_retarget.py` (21 cases green), `transpose.py` (`problem`, `keyed_frames`, `bake`, `AIMATION_OT_transpose`), `MappingItem.mode` + `scene.mapping_index`, `mapping.link` mode preset with `_carries_ik`, `resolves` made public, `AIMATION_UL_links` + the Transpose box. Route evidence: one understood unit, no Writer trigger reason; the math was settled by six throwaway bpy probes recorded in L22. RED/GREEN: smoke 103 -> 143 checks, mutation-tested (6 of 9 caught, the 3 that survived and why in L23), full pytest 526 green, `ruff check .` clean. Pending: the animator's interactive retest after the install sync. |
+| T4 | S5, S6 | inline | done | `513ab00` — see L23. Transpose bake: `retarget.py` (pure: rest offset `O`, `T = S·O`, `S = T·O⁻¹`, per-link modes, `keyed_frames`), `tests/test_blender_addon_retarget.py` (21 cases green), `transpose.py` (`problem`, `keyed_frames`, `bake`, `AIMATION_OT_transpose`), `MappingItem.mode` + `scene.mapping_index`, `mapping.link` mode preset with `_carries_ik`, `resolves` made public, `AIMATION_UL_links` + the Transpose box. Route evidence: one understood unit, no Writer trigger reason; the math was settled by six throwaway bpy probes recorded in L22. RED/GREEN: smoke 103 -> 143 checks, mutation-tested (6 of 9 caught, the 3 that survived and why in L23), full pytest 526 green, `ruff check .` clean. Pending: the animator's interactive retest after the install sync. Follow-up `8e8e593` (L24): the independent verifier's blocker — a failed bake left the half-built action behind — plus axis-angle restore; smoke 143 -> 149 checks, retarget cases 21 -> 23. |
 | T5 | S8 | inline | pending | Return bake onto the production skeleton + export. |
 
 ## Log
@@ -830,4 +830,62 @@ L23 (2026-11-08, user instruction verbatim: *"Retoma donde nos quedamos"*) —
   Remaining: the user's install-directory and zip re-sync, one Blender restart, and
   the interactive retest - which is also still the pending confirmation for L20's
   picker fix and L21's rig-in-viewer.
+
+L24 (2026-11-14, user instructions verbatim: *"lee solo la parte del addon de
+  blender que es donde estamos centrados, no hace falta leer el proyecto completo
+  en esta sessión"*, then *"si"* to running the held START) —
+  **T4's independent verifier ran, found one blocker, and the blocker is fixed in
+  `8e8e593`.**
+  (a) **The native review of the open slice was declined by the user**, candidate
+  scoped: a fresh selectorless STATUS produced lineage `review-f12466e2bd886bbb`
+  over target `sha256:492c7245...` (`a1ed749..fae5aff`, 9 paths, 1510 lines,
+  `risk: medium`), its consent envelope was relayed complete, and the exact
+  `--consent declined` invocation ran once and returned
+  `consent: declined_this_candidate`. No review record exists, RDD stays on, and
+  the next medium/high candidate asks again. The START tokens recorded in the
+  previous session were **not** reused: they belonged to another lineage and a
+  different base tree, and a fresh preflight is the only honest entry.
+  (b) **The verifier's blocker** — a failed bake left the half-built Action
+  behind, under `<rig> Transposed`. `transpose.py` bound `fresh` only when
+  `_write` returned, so the `except` handler called `_rollback` with `None` while
+  the action `keyframe_insert` had already created still hung off the rig: the
+  previous action came back, every pose basis came back, the half-built action
+  survived with `users=0`, and each retry accumulated another. Reproduced twice
+  on 5.2.3 without injecting anything, through the axis-angle path: `problem()`
+  refuses axis-angle only for rotation-owning modes, correctly, but
+  `_restore_rotation` restored a POSITION-linked bone's rotation with
+  `to_euler`, which raises `Matrix.to_euler(): invalid euler order 'AXIS_ANGLE'`.
+  **Fix:** `_created` reads the action off the rig when the caller's variable is
+  still `None`, and `_restore_rotation` writes axis-angle through
+  `rotation_axis_angle` (a POSITION link legitimately must restore rotation it
+  never drives, so refusing the whole bake for a legal control was the wrong
+  answer). The `problem()` refusal for axis-angle under a rotation-owning mode
+  stays: that channel would be keyed into nothing.
+  (c) **RED then GREEN, observed.** RED with both new smoke checks failing on the
+  unfixed code (`Bake failed: Matrix.to_euler(): invalid euler order
+  'AXIS_ANGLE'` and `left over {'Mirror RigAction'}`); GREEN after the fix.
+  (d) **Evidence:** smoke **143 -> 149 checks green**, `tests/test_blender_addon_retarget.py`
+  **21 -> 23 cases** (the verifier's offset-preserves-motion property and the
+  `keyed_frames` rounding edges), `ruff check .` clean, full pytest **exit 0**.
+  Verifier's own runs, for the record: full suite 526 green, `ruff` clean, smoke
+  143 green at `fae5aff`, and all 103 baseline smoke labels still present and
+  green at HEAD.
+  (e) **Risk: item 1.** The fix is in the bake's rollback path, which exists
+  precisely because a bake replaces animation the animator cannot recover
+  otherwise.
+  (f) **Environment, not the change:** `C:\Users\josea\AppData\Local\Temp\pytest-of-josea`
+  has an unreadable ACL (even `takeown` is denied), so every `tmp_path` test
+  ERRORs; the suite is green with `TEMP`/`TMP`/`TMPDIR` pointed at a fresh folder.
+  That directory needs an elevated removal. One full-suite run also reported
+  `test_ai_hmr2_adapter.py::test_shutdown_terminates_the_worker` (the same flaky
+  worker-termination family L21 reproduced at baseline); three runs at `a1ed749`
+  and three at HEAD were green while the machine was idle.
+  (g) **Left open as advisories, not fixed:** `_carries_ik` is consulted only for
+  `kind == "BONE"` links, so an EMPTY that is an IK target presets `ROTATION`
+  although the bake never uses an EMPTY link's mode; and a second successful bake
+  is named `<rig> Transposed.001` by Blender's uniquifier.
+  Remaining unchanged: install/zip re-sync, one Blender restart, the interactive
+  retest (Transpose, L20's picker popup, L21's rig in the viewer), and
+  `spec.md` FR-RET-05/06 for the settled T3/T4 interface.
+
 
