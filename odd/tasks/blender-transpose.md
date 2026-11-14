@@ -906,5 +906,53 @@ L24 (2026-11-14, user instructions verbatim: *"lee solo la parte del addon de
   which is what the earlier observation actually was: a symptom of the stray
   action, not a separate defect.
 
+L25 (2026-11-14, user instruction verbatim: *"sincroniza"*, then *"no aparece en
+  ningún momento el listado de huesos o controles del rig al seleccionar el
+  esqueleto para hacer el retarget"*) —
+  **Install synced and its load verified; the interactive retest found the
+  control popup does not open, and the diagnosis is OPEN.**
+  (a) **The install directory had never carried T3/T4.** `...\extensions\
+  user_default\aimation_transpose` was dated 2026-11-04 and was missing
+  `transpose.py` and `retarget.py` entirely, so the Transpose button had never
+  existed in the animator's Blender. Synced 12 files, stale `__pycache__`
+  (cpython-313, the install runs 3.14) removed, SHA-256 compared both ways:
+  0 mismatches, 0 extra, 0 missing.
+  (b) **The load is proven, not assumed.** A plain `--background --python <probe>`
+  shows `sys.modules["bl_ext.user_default.aimation_transpose"].__file__` pointing
+  at the install path, `transpose.py` carrying both `bake` and the L24 `_created`,
+  `retarget.restore` present, and all five operators resolving through
+  `get_rna_type()`. Two traps cost real time and are worth keeping: `--enable-extension`
+  is **not** a valid CLI argument in 5.2.3 (Blender reports *"unknown argument,
+  loading as file"* and exits 1, so a check built on it proves nothing), and
+  `Get-ChildItem -File <dir> -Include '*.py'` without `-Recurse` copies **zero**
+  files while reporting success — only the hash comparison caught it.
+  (c) **The open defect.** With `Map bones` active and the viewer focused,
+  clicking a capture bone opens no control popup. By design there is no bone list
+  in the panel at all (`ui.py:121-170` draws a count and the link list, the latter
+  only once something is linked); the popup is the tool's only listing surface, so
+  this blocks mapping entirely. The click path has exactly four exits, and each
+  writes a distinguishable line into the panel status (`ui.py:193`):
+  *"No capture bone under the cursor"* (`mapping.py:474-478`, picking failed),
+  *"<bone>: pick its control"* (`mapping.py:481`, the modal armed the bone but
+  `pick_target.invoke` cancelled before `invoke_search_popup` — context or empty
+  list), *"This viewer window is not bound to a working scene"*
+  (`mapping.py:360-362`, `props.tool_scene` returned `None`), or no new line at
+  all (the modal never reached the LEFTMOUSE branch).
+  **Not yet determined which.** The identifying question was asked and the user
+  stopped the session before answering it, so no fix was attempted and no code
+  was touched in this entry.
+  (d) **Suspicions to check first, in this order:** `region_2d_to_origin_3d` is
+  fed `event.mouse_x/mouse_y`, which are **window** coordinates, while
+  `bpy_extras.view3d_utils` expects **region** coordinates
+  (`mapping.py:558-560`) — the two only coincide when the 3D view's WINDOW region
+  sits at the window origin, which is exactly false once a header exists;
+  `_pick`'s `threshold` may be too tight to hit a bone at all
+  (`mapping.py:531-540`); and `invoke_search_popup` is reached through
+  `bpy.ops.aimation.pick_target("INVOKE_DEFAULT")` from inside another modal's
+  handler (`mapping.py:482`), a context nesting no headless run exercises.
+  (e) **Honest state:** `feat/blender-transpose`, HEAD `ac87acf`, tree clean,
+  5 commits ahead of `origin`, nothing pushed, no PR. Untested interactively after
+  the sync: the Transpose button, L20's popup, L21's rig-in-viewer.
+
 
 
