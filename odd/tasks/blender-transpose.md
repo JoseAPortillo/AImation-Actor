@@ -887,5 +887,24 @@ L24 (2026-11-14, user instructions verbatim: *"lee solo la parte del addon de
   Remaining unchanged: install/zip re-sync, one Blender restart, the interactive
   retest (Transpose, L20's picker popup, L21's rig in the viewer), and
   `spec.md` FR-RET-05/06 for the settled T3/T4 interface.
+  (h) **Recheck: blocker FIXED, no new defect.** A fresh scratch of `84dd34d`
+  reproduced the failure on the *first* `_key` (action created, zero keys) and
+  again *before* any action existed (inside `_show`): in both the leaked set is
+  empty, the previous action comes back by identity, every pre-bake basis comes
+  back, and an action that never existed is not over-deleted. The stray `.001`
+  drift is gone — after two rolled-back failures a successful bake takes exactly
+  `<rig> Transposed`. The realistic axis-angle path now bakes
+  (`problem() == ''`, location-only keys, no rotation fcurve on that bone, scale
+  still 1.0) and the animator's rotation survives
+  (`(1.22173, 0, 1, 0)` -> `(1.221731, 0, 1, 0)`). The refusal for axis-angle
+  under `ROTATION` and under `FULL` is intact. **One numeric side effect worth
+  knowing rather than fixing:** `Quaternion.angle` normalises to <= pi, so a
+  stored axis-angle past 180 deg is rewritten the short way round (350 deg about
+  -X reads back as 10 deg about +X) — same pose, different numbers, no NaN, and
+  only reachable for a POSITION link on an axis-angle bone. The `.001` advisory
+  in (g) stands as Blender's normal uniquifier on a second *successful* bake,
+  which is what the earlier observation actually was: a symptom of the stray
+  action, not a separate defect.
+
 
 
