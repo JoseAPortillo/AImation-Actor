@@ -185,3 +185,28 @@ def test_keyed_frames_of_nothing_is_empty() -> None:
 def test_normalize_refuses_a_directionless_quaternion() -> None:
     assert retarget.normalize((0.0, 0.0, 0.0, 0.0)) == (1.0, 0.0, 0.0, 0.0)
     assert retarget.normalize((2.0, 0.0, 0.0, 0.0)) == (1.0, 0.0, 0.0, 0.0)
+
+
+def test_the_offset_preserves_motion_relative_to_each_rest() -> None:
+    # S8's whole premise, held over any pose: what the capture does relative to
+    # its own rest lands on the control relative to the control's rest. So the
+    # return bake can subtract the same O and get the capture's pose back.
+    source_rest = retarget.Rigid(quat((1, 0, 0), 90.0), (0.0, 0.0, 1.0))
+    target_rest = retarget.Rigid(quat((0, 1, 0), -30.0), (5.0, 2.0, -1.0))
+    rest_offset = retarget.offset(source_rest, target_rest)
+
+    for angle in (0.0, 17.0, 90.0, -140.0):
+        pose = retarget.compose(
+            retarget.Rigid(quat((0, 1, 0), angle), (1.0, 2.0, 3.0)), source_rest
+        )
+        placed = retarget.transfer(pose, rest_offset)
+        arrived = retarget.compose(placed, retarget.inverse(target_rest))
+        wanted = retarget.compose(pose, retarget.inverse(source_rest))
+        assert_rigid(arrived, wanted)
+
+
+def test_keyed_frames_rounds_to_the_nearest_frame() -> None:
+    # The importer hands back times a hair off the integer: 9.999 is frame 10.
+    assert retarget.keyed_frames([9.4]) == (9,)
+    assert retarget.keyed_frames([9.6]) == (10,)
+    assert retarget.keyed_frames([7.0, 7.0, 7.0]) == (7,)

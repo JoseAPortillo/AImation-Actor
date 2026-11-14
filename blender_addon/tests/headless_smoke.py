@@ -1137,6 +1137,80 @@ def main() -> None:
         )
     check("the transpose operator is registered", registered("transpose"))
 
+    # -- S5/S9: a failed bake rolls back the action, the pose, and the action
+    # the attempt already built. `_write` creates that action with
+    # `keyframe_insert`, so a raise inside it leaves the action hanging off the
+    # rig while the caller's own variable is still `None` — the one piece of
+    # state a rollback misses if it only trusts that variable.
+    scene.mapping_items.clear()
+    scene.target_rig = mirror
+    mapping.link(scene, "L_Ankle", "BONE", mirror.name, "L_Ankle")
+    # A control in AXIS_ANGLE that a POSITION link does not drive rotation on is
+    # legal: the bake restores its rotation instead of keying it. Restoring it
+    # through `to_euler` is what turned that into a raw Python message.
+    props.link_of(scene, "L_Ankle").mode = "POSITION"
+    ankle = mirror.pose.bones["L_Ankle"]
+    ankle.rotation_mode = "AXIS_ANGLE"
+    ankle.rotation_axis_angle = (math.radians(25.0), 0.0, 1.0, 0.0)
+    axis_rotation = tuple(ankle.matrix_basis.to_quaternion())
+    ok, message = transpose.bake(scene)
+    check("an axis-angle control a POSITION link does not drive still bakes", ok, message)
+    check(
+        "that axis-angle control keeps the rotation it had before the bake",
+        same_quaternion(tuple(ankle.matrix_basis.to_quaternion()), axis_rotation),
+        str(tuple(ankle.matrix_basis.to_quaternion())),
+    )
+    ankle.rotation_mode = "QUATERNION"
+
+    # The same promise for a failure inside the write loop itself: the action
+    # exists by then, so the rollback has to find it on the rig.
+    original_key = transpose._key
+    calls: list[int] = []
+
+    def failing_key(target, mode, frame):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("smoke-injected failure")
+        return original_key(target, mode, frame)
+
+    def same_basis(left, right) -> bool:
+        return (
+            max(
+                abs(now - then)
+                for row_left, row_right in zip(left, right, strict=True)
+                for now, then in zip(row_left, row_right, strict=True)
+            )
+            <= 1e-5
+        )
+
+    previous_action = mirror.animation_data.action
+    basis_before = {bone.name: bone.matrix_basis.copy() for bone in mirror.pose.bones}
+    actions_before = {action.name for action in bpy.data.actions}
+    transpose._key = failing_key
+    try:
+        ok, message = transpose.bake(scene)
+    finally:
+        transpose._key = original_key
+    left_over = {action.name for action in bpy.data.actions} - actions_before
+    check(
+        "a mid-bake failure reports a named reason",
+        not ok and message.startswith("Bake failed:"),
+        message,
+    )
+    check("a mid-bake failure leaves no half-built action", not left_over, str(left_over))
+    check(
+        "a mid-bake failure puts the previous action back",
+        mirror.animation_data.action is previous_action,
+    )
+    check(
+        "a mid-bake failure restores every pose bone",
+        all(
+            same_basis(bone.matrix_basis, basis_before[bone.name])
+            for bone in mirror.pose.bones
+        ),
+        str([bone.name for bone in mirror.pose.bones]),
+    )
+
     # -- the viewer's write surface ----------------------------------------- #
     # `open_window` only runs interactively, and that is exactly where the first
     # user test crashed: `Window.width` is read-only. These checks pin every

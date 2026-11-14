@@ -143,7 +143,7 @@ def bake(owner) -> tuple[bool, str]:
     try:
         fresh = _write(owner, source, rig, links, frames, saved["basis"])
     except Exception as error:  # noqa: BLE001 - any failure must roll back (S9)
-        _rollback(rig, previous, fresh, saved)
+        _rollback(rig, previous, _created(rig, fresh, previous), saved)
         _restore(owner, rest_was, saved)
         return False, f"Bake failed: {error}"
     _restore(owner, rest_was, saved)
@@ -152,6 +152,21 @@ def bake(owner) -> tuple[bool, str]:
         f"Transposed {len(links)} bone(s) over {len(frames)} frame(s) "
         f"into '{fresh.name}'",
     )
+
+
+def _created(rig, fresh, previous):
+    """The action a failed ``_write`` left on the rig, when it is not ``fresh``.
+
+    ``_write`` builds the action with ``keyframe_insert``, so a raise inside it
+    leaves the action attached to the rig while the caller's ``fresh`` is still
+    ``None``. Reading it back from the rig is what lets the rollback remove the
+    half-built action instead of leaving it in the file (S5, S9).
+    """
+    if fresh is not None:
+        return fresh
+    data = rig.animation_data
+    candidate = None if data is None else data.action
+    return None if candidate is previous else candidate
 
 
 # --------------------------------------------------------------------------- #
@@ -360,8 +375,19 @@ def _prune(rig, links, before: dict) -> None:
 
 
 def _restore_rotation(bone, basis) -> None:
+    """Put back the rotation ``basis`` carried, in whatever mode the bone reads.
+
+    Axis-angle has no Euler order, so ``to_euler`` raises on it (measured:
+    ``Matrix.to_euler(): invalid euler order 'AXIS_ANGLE'``). A POSITION link
+    never keys rotation but still has to restore it, and a rig may well own an
+    axis-angle control, so this mode is written through its own property rather
+    than refused.
+    """
     if bone.rotation_mode == "QUATERNION":
         bone.rotation_quaternion = basis.to_quaternion()
+    elif bone.rotation_mode == "AXIS_ANGLE":
+        quaternion = basis.to_quaternion()
+        bone.rotation_axis_angle = (quaternion.angle, *quaternion.axis)
     else:
         bone.rotation_euler = basis.to_euler(bone.rotation_mode)
 
