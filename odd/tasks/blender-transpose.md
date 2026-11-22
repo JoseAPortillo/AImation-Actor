@@ -1126,4 +1126,5 @@ L29 (2026-11-22, user instruction verbatim: *"perfecto, añade también el
   (f) **Risk: none.** This changes only hover feedback, not stored links,
   click-to-map selection or bake behavior. The existing capture-first click
   path is unchanged.
-  **Not yet: the user's interactive confirmation** in the actual project file.
+  **Landed as `6a13d02`. Not yet:** the user's interactive confirmation in the
+  actual project file.
