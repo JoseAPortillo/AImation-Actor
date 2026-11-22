@@ -87,12 +87,16 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
    whichever capture armature is loaded; `Esc` / right-click ends the session and
    returns the viewer to the pose; the modal refuses, by name, to start anywhere
    but the viewer window; a rig whose bones are all deform is refused by name
-   instead of showing an empty popup (user decision, L26).
+   instead of showing an empty popup (user decision, L26); the bone under the
+   pointer is named in the viewport before anything is clicked (user request,
+   L27), so the animator never maps blind.
    Checks: headless smoke of the activation refusals, forced REST, the colour
    transitions, the choices list (control bones + an empty, never a deform
    bone), link persistence across a
-   capture reload, unlink, and the modal's window refusal; pure ray-picking
-   tests for the click geometry.
+   capture reload, unlink, and the modal's window refusal; the hover label's
+   naming rule, its empty default, its clearing on finish and the draw handler's
+   early return (the drawn overlay itself is a manual check, like the window);
+   pure ray-picking tests for the click geometry.
 
 7. **S7 — Rig-agnostic targets.** A link target may be a bone or a plain object,
    because poles are sometimes empties.
@@ -995,6 +999,56 @@ L26 (2026-11-22, user instruction verbatim: *"ya aparece el listado de bones,
   and the refusal.
   **Not yet: an interactive confirmation.** The user still has to restart Blender
   after the re-sync and see the shorter list.
+
+L27 (2026-11-22, user instruction verbatim: *"perfecto, necesecito ahora que
+  cuando paso el ratón por encima de un bone aparezca el nombre sobre de este,
+  para saber que bones estoy conectando a que y no ir a ciegas"*) —
+  **The bone under the pointer is named in the viewport during a mapping
+  session.**
+  (a) **Why a modal carries the fact.** A `SpaceView3D` draw handler has no way
+  to ask Blender where the mouse is, so the mapping modal — which already
+  receives `MOUSEMOVE` and returns `PASS_THROUGH` for everything it does not
+  own — writes the position into `mapping._HOVER` and the overlay reads it on the
+  next redraw. Orbit, pan and zoom keep working because the move branch still
+  passes through; the region is only tagged for redraw when the *label* changes,
+  so dragging along one bone does not repaint at mouse-move rate.
+  (b) **What it names.** `_hover_at` tries the capture first, because that is
+  what a click arms and the label has to answer "which bone am I about to map";
+  the target rig is the fallback, since its controls sit in the same viewport. A
+  capture bone is labelled with its own name, a rig control with
+  `<object>: <bone>` — control rigs reuse bone names across sides and a file may
+  hold more than one rig. `_bone_under` gained an optional armature argument for
+  this; its default is still the capture, so arming a click can never name a rig
+  bone by accident.
+  (c) **The label lives only inside the session.** `finish()` clears it, and
+  arming a bone clears it too: the popup owns the pointer from that moment, so a
+  frozen label would name a bone nobody hovers. Outside a session `_HOVER` is
+  empty and the handler returns on its first line, which is what keeps the
+  overlay out of the animator's own viewport — the handler is registered on the
+  space type, so it genuinely runs for every 3D view on every redraw.
+  (d) **Measured, because a wrong API call surfaces in front of the animator:**
+  `blf.size` takes **exactly two arguments** in 5.2.3 (the three-argument form
+  raises `TypeError`), `blf.color` five, `blf.position` four, and
+  `SpaceView3D.draw_handler_add/remove` both exist and work in `--background`.
+  The text is drawn twice with a one-pixel offset instead of leaning on a shadow
+  API.
+  (e) **RED then GREEN, observed.** RED: `AttributeError: module
+  'aimation_transpose.mapping' has no attribute '_hover_text'`. GREEN after the
+  change. **Evidence:** smoke **152 -> 158 checks green**, full pytest **exit 0**
+  (three consecutive green runs), `ruff check .` clean.
+  (f) **Honest limits, not defects.** The drawn pixels are a manual check, the
+  same posture the viewer window already has: no window manager exists in
+  `--background`, so neither the projection nor the glyphs can be observed
+  headlessly. Pinned instead are the naming rule, the empty default, the clear on
+  finish and the handler's early return, because those are the ways this rots
+  while every screenshot still looks right.
+  (g) **Environment note:** one full-suite run reported a failure immediately
+  after the Blender smoke and I did not capture which test it was, so it is not
+  claimed as a flake; three consecutive runs afterwards were green with an idle
+  machine, which is the same load-sensitive `test_ai_hmr2_adapter.py`
+  worker-termination family recorded in L21 and L24.
+  **Not yet: an interactive confirmation** — the user must restart Blender and
+  hover a bone.
 
 
 

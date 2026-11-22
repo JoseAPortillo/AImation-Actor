@@ -662,6 +662,43 @@ def main() -> None:
         and not any(identifier == "BONE:Test Rig:hand" for identifier, _ in choices),
         str(choices),
     )
+    # S4: a hover overlay names the bone under the pointer, so nobody maps blind.
+    # The draw handler only runs in an interactive viewport; what is pinned here
+    # is the naming rule, the empty default and the clear on finish — the three
+    # ways this rots silently while every screenshot keeps looking right.
+    check(
+        "a hovered capture bone is labelled with its own name",
+        mapping._hover_text(armature, "L_Ankle") == "L_Ankle",
+        mapping._hover_text(armature, "L_Ankle"),
+    )
+    check(
+        "a hovered rig control carries its object's name",
+        mapping._hover_text(rig, "hand_ik") == "Test Rig: hand_ik",
+        mapping._hover_text(rig, "hand_ik"),
+    )
+    check(
+        "nothing is labelled until a bone is under the pointer",
+        mapping._track_hover(scene, None, 0, 0) is False and mapping._HOVER["label"] == "",
+        mapping._HOVER["label"],
+    )
+    check(
+        "the hover overlay's draw handler is registered with the add-on",
+        mapping._HOVER_HANDLE is not None,
+    )
+    # A draw handler runs on every redraw of every 3D view: one that raises turns
+    # the console into a wall of tracebacks and the viewport into a mess.
+    mapping._HOVER["label"] = "L_Ankle"
+    mapping._HOVER["point"] = mathutils.Vector((0.0, 0.0, 0.0))
+    try:
+        mapping._draw_hover(None, types.SimpleNamespace(region=None, space_data=None))
+        survived = True
+    except Exception:  # noqa: BLE001 - that is exactly the failure being pinned
+        survived = False
+    check(
+        "the draw handler leaves when the context carries no viewport region",
+        survived,
+    )
+    mapping._clear_hover()
     check(
         "the popup lists the empties in the file",
         any(identifier.startswith("EMPTY:ctrl_hand:") for identifier, _ in choices),
@@ -778,10 +815,17 @@ def main() -> None:
     )
     mapping.unlink(scene, "Main")
 
+    mapping._HOVER["label"] = "L_Ankle"
+    mapping._HOVER["point"] = mathutils.Vector((0.0, 0.0, 0.0))
     mapping.finish(scene)
     check(
         "finishing mapping returns the viewer to the pose",
         scene.mapping_active is False and reloaded.data.pose_position == "POSE",
+    )
+    check(
+        "finishing mapping clears the hover label",
+        mapping._HOVER["label"] == "" and mapping._HOVER["point"] is None,
+        mapping._HOVER["label"],
     )
     check(
         "finishing takes the rig back out of the viewer",

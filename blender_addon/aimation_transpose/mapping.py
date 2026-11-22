@@ -28,6 +28,7 @@ Everything here is ``bpy`` shell. The ray mathematics is pure and lives in
 # either way. Without the future import the annotation is evaluated in the class
 # body, where ``_items`` resolves at call time like any module function.
 
+import blf
 import bpy
 from bpy_extras import view3d_utils
 from mathutils import Vector
@@ -71,6 +72,20 @@ _MIN_PICK_EXTENT = 1.0
 _CHOICES: dict[str, tuple[str, tuple[str, str, str]]] = {}
 
 _NO_CHOICE = "__none__"
+
+#: The bone the pointer is over, and the world point to hang its name on. Empty
+#: whenever no bone is under the pointer, which is what keeps the overlay
+#: invisible outside a mapping session: a draw handler cannot ask Blender where
+#: the mouse is, so the modal is the only thing that can carry that fact to the
+#: next redraw.
+_HOVER: dict = {"label": "", "point": None}
+
+#: ``blf`` font slot and size. ``blf.size`` takes exactly two arguments in 5.2.3
+#: (measured: the three-argument form raises ``TypeError``).
+_HOVER_FONT = 0
+_HOVER_FONT_SIZE = 13
+
+_HOVER_HANDLE = None
 
 
 # --------------------------------------------------------------------------- #
@@ -117,6 +132,7 @@ def finish(owner) -> None:
     """End the mapping session: playback back, amber cleared (S4)."""
     owner.mapping_active = False
     owner.mapping_pending = ""
+    _clear_hover()
     # The rig leaves the viewer with the session: it belongs to the animator's
     # own scene, and leaving it here would draw it in their capture preview too.
     preview.hide_target_rig()
@@ -491,10 +507,22 @@ class AIMATION_OT_map_bones(bpy.types.Operator):
                 props.report(scene, "No capture bone under the cursor")
                 return {"RUNNING_MODAL"}
             scene.mapping_pending = bone
+            # The popup owns the pointer from here, so a label frozen under it
+            # would name a bone nobody is hovering any more.
+            _clear_hover()
             refresh_colours(scene)
             props.report(scene, f"{bone}: pick its control")
             bpy.ops.aimation.pick_target("INVOKE_DEFAULT")
             return {"RUNNING_MODAL"}
+        if event.type == "MOUSEMOVE":
+            # A draw handler cannot ask Blender where the pointer is, so the
+            # modal carries the position to the next redraw. PASS_THROUGH keeps
+            # orbit, pan and zoom working while the label follows the pointer.
+            if _track_hover(scene, context.window, event.mouse_x, event.mouse_y):
+                area = getattr(context, "area", None)
+                if area is not None:
+                    area.tag_redraw()
+            return {"PASS_THROUGH"}
         # Everything else (orbit, pan, zoom, the timeline) keeps working: the
         # animator navigates while mapping.
         return {"PASS_THROUGH"}
@@ -523,9 +551,14 @@ class AIMATION_OT_finish_mapping(bpy.types.Operator):
 # --------------------------------------------------------------------------- #
 
 
-def _bone_under(window, mouse_x: float, mouse_y: float) -> str | None:
-    """The capture bone closest to the click ray, in armature space."""
-    armature = preview.source_armature()
+def _bone_under(window, mouse_x: float, mouse_y: float, armature=None) -> str | None:
+    """The bone closest to the click ray, in armature space.
+
+    ``armature`` defaults to the capture, because arming a bone must only ever
+    name the skeleton being mapped; the hover overlay passes the target rig too,
+    since its controls are drawn in the same viewport.
+    """
+    armature = preview.source_armature() if armature is None else armature
     if armature is None:
         return None
     ray = _ray(window, mouse_x, mouse_y)
@@ -580,6 +613,97 @@ def _inside(area, x: float, y: float) -> bool:
     return area.x <= x <= area.x + area.width and area.y <= y <= area.y + area.height
 
 
+# --------------------------------------------------------------------------- #
+# The hover overlay
+# --------------------------------------------------------------------------- #
+
+
+def _hover_text(armature, bone_name: str) -> str:
+    """How a hovered bone is labelled: bare for the capture, qualified for a rig.
+
+    A capture bone's own name answers "which bone am I mapping", so it is drawn
+    alone. A rig control is qualified with its object because control rigs reuse
+    bone names across sides and a file may hold more than one rig.
+    """
+    if armature is preview.source_armature():
+        return bone_name
+    return f"{armature.name}: {bone_name}"
+
+
+def _hover_at(owner, window, mouse_x: float, mouse_y: float):
+    """``(label, world point)`` for the bone under the pointer, or ``None``.
+
+    The capture is tried first: it is what a click arms, so the label has to
+    answer "which bone am I about to map". The target rig is the fallback,
+    because its controls sit in the same viewport and the animator also needs
+    their names.
+    """
+    candidates = [preview.source_armature()]
+    rig = getattr(owner, "target_rig", None)
+    if rig is not None and getattr(rig, "type", "") == "ARMATURE":
+        candidates.append(rig)
+    for armature in candidates:
+        if armature is None:
+            continue
+        bone_name = _bone_under(window, mouse_x, mouse_y, armature)
+        bone = None if bone_name is None else armature.data.bones.get(bone_name)
+        if bone is None:
+            continue
+        middle = (bone.head_local + bone.tail_local) / 2.0
+        return _hover_text(armature, bone_name), armature.matrix_world @ middle
+    return None
+
+
+def _track_hover(owner, window, mouse_x: float, mouse_y: float) -> bool:
+    """Refresh the hover label; report whether it changed.
+
+    The caller redraws only on a change, so dragging the pointer along one bone
+    does not repaint the viewport at mouse-move rate.
+    """
+    hover = _hover_at(owner, window, mouse_x, mouse_y)
+    label = "" if hover is None else hover[0]
+    point = None if hover is None else hover[1]
+    changed = label != _HOVER["label"]
+    _HOVER["label"] = label
+    _HOVER["point"] = point
+    return changed
+
+
+def _clear_hover() -> None:
+    """Drop the label, so nothing keeps pointing at a bone nobody hovers."""
+    _HOVER["label"] = ""
+    _HOVER["point"] = None
+
+
+def _draw_hover(_space, context) -> None:
+    """Paint the hovered bone's name beside it (S4).
+
+    This runs for every 3D view on every redraw, so it leaves first: outside a
+    mapping session ``_HOVER`` is empty and the overlay costs one dict lookup.
+    """
+    label = _HOVER["label"]
+    point = _HOVER["point"]
+    if not label or point is None:
+        return
+    region = getattr(context, "region", None)
+    region_3d = getattr(getattr(context, "space_data", None), "region_3d", None)
+    if region is None or region.type != "WINDOW" or region_3d is None:
+        return
+    corner = view3d_utils.location_3d_to_region_2d(region, region_3d, point)
+    if corner is None:  # the bone sits behind the viewport's camera
+        return
+    x, y = corner
+    # Drawn twice instead of leaning on a shadow API: a plain white label
+    # disappears over a bright skin.
+    blf.size(_HOVER_FONT, _HOVER_FONT_SIZE)
+    blf.color(_HOVER_FONT, 0.0, 0.0, 0.0, 1.0)
+    blf.position(_HOVER_FONT, x + 11.0, y + 9.0, 0.0)
+    blf.draw(_HOVER_FONT, label)
+    blf.color(_HOVER_FONT, 1.0, 1.0, 1.0, 1.0)
+    blf.position(_HOVER_FONT, x + 10.0, y + 10.0, 0.0)
+    blf.draw(_HOVER_FONT, label)
+
+
 def _items(self, context):
     """The list the search popup draws, served from the frozen snapshot.
 
@@ -612,10 +736,22 @@ _OPERATORS = (
 
 
 def register() -> None:
+    global _HOVER_HANDLE
     for operator in _OPERATORS:
         bpy.utils.register_class(operator)
+    # Installed once for the space type, and inert until a mapping session puts
+    # a label in ``_HOVER``: the handler itself checks the empty case first.
+    if _HOVER_HANDLE is None:
+        _HOVER_HANDLE = bpy.types.SpaceView3D.draw_handler_add(
+            _draw_hover, (), "WINDOW", "POST_PIXEL"
+        )
 
 
 def unregister() -> None:
+    global _HOVER_HANDLE
+    if _HOVER_HANDLE is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_HOVER_HANDLE, "WINDOW")
+        _HOVER_HANDLE = None
+    _clear_hover()
     for operator in reversed(_OPERATORS):
         bpy.utils.unregister_class(operator)
