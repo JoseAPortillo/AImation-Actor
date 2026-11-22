@@ -578,6 +578,12 @@ def _bone_under(window, mouse_x: float, mouse_y: float, armature=None) -> str | 
 
 
 def _pick(segments, origin, direction) -> str | None:
+    hit = _pick_hit(segments, origin, direction)
+    return None if hit is None else hit[0]
+
+
+def _pick_hit(segments, origin, direction):
+    """The closest segment name and ray distance, inside the skeleton's radius."""
     points = [Vector(head) for _name, head, _tail in segments]
     points.extend(Vector(tail) for _name, _head, tail in segments)
     if not points:
@@ -585,8 +591,7 @@ def _pick(segments, origin, direction) -> str | None:
     center = sum(points, Vector()) / len(points)
     extent = max((point - center).length for point in points) * 2.0
     threshold = max(extent, _MIN_PICK_EXTENT) * _PICK_SHARE
-    hit = picking.pick_bone(origin, direction, segments, max_distance=threshold)
-    return None if hit is None else hit[0]
+    return picking.pick_bone(origin, direction, segments, max_distance=threshold)
 
 
 def _ray(window, mouse_x: float, mouse_y: float):
@@ -649,25 +654,44 @@ def _hover_text(armature, bone_name: str) -> str:
 def _hover_at(owner, window, mouse_x: float, mouse_y: float):
     """``(label, world point)`` for the bone under the pointer, or ``None``.
 
-    The capture is tried first: it is what a click arms, so the label has to
-    answer "which bone am I about to map". The target rig is the fallback,
-    because its controls sit in the same viewport and the animator also needs
-    their names.
+    Both armatures share one world-space ray. Pick the closest candidate rather
+    than returning the first one within its own radius: the capture and rig can
+    sit near each other, and the broader capture tolerance must not steal a
+    pointer that is actually closer to a rig control.
     """
+    ray = _ray(window, mouse_x, mouse_y)
+    if ray is None:
+        return None
+    origin, direction = ray
     candidates = [preview.source_armature()]
     rig = getattr(owner, "target_rig", None)
     if rig is not None and getattr(rig, "type", "") == "ARMATURE":
         candidates.append(rig)
+    closest = None
     for armature in candidates:
         if armature is None:
             continue
-        bone_name = _bone_under(window, mouse_x, mouse_y, armature)
-        bone = None if bone_name is None else armature.data.bones.get(bone_name)
-        if bone is None:
+        transform = armature.matrix_world
+        segments = [
+            (
+                bone.name,
+                tuple(transform @ bone.head_local),
+                tuple(transform @ bone.tail_local),
+            )
+            for bone in armature.data.bones
+        ]
+        hit = _pick_hit(segments, tuple(origin), tuple(direction))
+        if hit is None or (closest is not None and hit[1] >= closest[0]):
             continue
+        bone_name = hit[0]
+        bone = armature.data.bones.get(bone_name)
         middle = (bone.head_local + bone.tail_local) / 2.0
-        return _hover_text(armature, bone_name), armature.matrix_world @ middle
-    return None
+        closest = (
+            hit[1],
+            _hover_text(armature, bone_name),
+            transform @ middle,
+        )
+    return None if closest is None else (closest[1], closest[2])
 
 
 def _track_hover(owner, window, mouse_x: float, mouse_y: float) -> bool:

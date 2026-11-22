@@ -87,17 +87,19 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
    whichever capture armature is loaded; `Esc` / right-click ends the session and
    returns the viewer to the pose; the modal refuses, by name, to start anywhere
    but the viewer window; a rig whose bones are all deform is refused by name
-   instead of showing an empty popup (user decision, L26); the bone under the
-   pointer is named in the viewport before anything is clicked (user request,
-   L27), so the animator never maps blind.
+    instead of showing an empty popup (user decision, L26); the capture bone
+    under the pointer is named by bone, and a target-rig bone is named as
+    `<object>: <bone>` (user requests, L27 and L29), so the animator never maps
+    blind; when both armatures fall inside the pick radius, the closest
+    world-space bone wins.
    Checks: headless smoke of the activation refusals, forced REST, the colour
     transitions, the choices list (control bones + an empty, never a deform
     bone), link persistence across a capture reload, unlink, and the modal's
     window refusal; the hover label's naming rule, its empty default, clearing
     on finish, the draw callback's zero-argument contract, its viewer-window
-    gate and window-to-region coordinate conversion (the drawn overlay itself
-    is a manual check, like the window); pure ray-picking tests for the click
-    geometry.
+    gate, window-to-region coordinate conversion and nearest-bone choice across
+    both armatures (the drawn overlay itself is a manual check, like the
+    window); pure ray-picking tests for the click geometry.
 
 7. **S7 — Rig-agnostic targets.** A link target may be a bone or a plain object,
    because poles are sometimes empties.
@@ -1096,3 +1098,32 @@ L28 (2026-11-22, user report verbatim: *"no aparece ningún texto con el nombre
   old in-memory module, so **the user's interactive confirmation remains
   pending** after restarting Blender.
 
+L29 (2026-11-22, user instruction verbatim: *"perfecto, añade también el
+  nombre al pasar sobre los bones/controles del rig"*) —
+  **Hover labels now identify whichever armature bone is closest to the pointer.**
+  (a) **Root cause.** `_hover_at` returned the capture as soon as it fell within
+  its generous pick radius, without comparing the rig. Because both armatures
+  are shown in the same viewer, nearby bones could make the capture steal the
+  cursor even when the ray was closer to a rig control.
+  (b) **Fix.** One viewport ray is compared against both armatures' bone
+  segments transformed into world space; the closest in-radius hit supplies the
+  label and world midpoint. This lets the rig win when its control is nearer
+  while preserving the capture label when the capture is nearer. Rig names stay
+  qualified as `<object>: <bone>`.
+  (c) **RED then GREEN, observed.** RED: the new smoke fixture places the rig
+  control 0.06 units from the ray and the capture bone 0.09 units away; old code
+  returned `CaptureBone`. GREEN: the same case now returns
+  `Target Rig: Foot_CTRL`, and a second check confirms a nearer capture still
+  wins. The fixture uses the public mapping path with a fixed ray and two
+  synthetic armatures.
+  (d) **Installed GUI proof.** Blender 5.2.3 loaded `mapping.py` from the
+  installed extension directory. With a capture at x=0 and `Foot_CTRL` at x=0.15,
+  the projected cursor ray between them produced `Target Rig: Foot_CTRL`; the
+  screenshot showed the qualified label beside the rig bone.
+  (e) **Evidence:** smoke **160 -> 162 checks green**, full pytest exit 0,
+  `ruff check .` clean. The 12 installed `.py`/`.toml` files match source by
+  SHA-256.
+  (f) **Risk: none.** This changes only hover feedback, not stored links,
+  click-to-map selection or bake behavior. The existing capture-first click
+  path is unchanged.
+  **Not yet: the user's interactive confirmation** in the actual project file.

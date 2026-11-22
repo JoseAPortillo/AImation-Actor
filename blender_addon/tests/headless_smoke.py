@@ -676,6 +676,71 @@ def main() -> None:
         mapping._hover_text(rig, "hand_ik") == "Test Rig: hand_ik",
         mapping._hover_text(rig, "hand_ik"),
     )
+    # The capture and rig can sit close together in the viewer. Choosing the
+    # first armature that falls inside the generous pick radius makes the
+    # capture steal the pointer even when the ray is closer to a rig control.
+    class BoneCollection(dict):
+        def __iter__(self):
+            return iter(self.values())
+
+    hover_source = types.SimpleNamespace(
+        name="Hover Capture",
+        matrix_world=mathutils.Matrix.Identity(4),
+        data=types.SimpleNamespace(
+            bones=BoneCollection(
+                CaptureBone=types.SimpleNamespace(
+                    name="CaptureBone",
+                    head_local=mathutils.Vector((0.0, 0.0, 0.0)),
+                    tail_local=mathutils.Vector((0.0, 0.0, 2.0)),
+                )
+            )
+        ),
+    )
+    hover_rig = types.SimpleNamespace(
+        type="ARMATURE",
+        name="Target Rig",
+        matrix_world=mathutils.Matrix.Identity(4),
+        data=types.SimpleNamespace(
+            bones=BoneCollection(
+                Foot_CTRL=types.SimpleNamespace(
+                    name="Foot_CTRL",
+                    head_local=mathutils.Vector((0.15, 0.0, 0.0)),
+                    tail_local=mathutils.Vector((0.15, 0.0, 2.0)),
+                )
+            )
+        ),
+    )
+    source_armature = mapping.preview.source_armature
+    ray = mapping._ray
+    mapping.preview.source_armature = lambda: hover_source
+    mapping._ray = lambda *_args: (
+        mathutils.Vector((0.09, -5.0, 1.0)),
+        mathutils.Vector((0.0, 1.0, 0.0)),
+    )
+    try:
+        rig_hover = mapping._hover_at(
+            types.SimpleNamespace(target_rig=hover_rig), None, 0, 0
+        )
+        mapping._ray = lambda *_args: (
+            mathutils.Vector((0.01, -5.0, 1.0)),
+            mathutils.Vector((0.0, 1.0, 0.0)),
+        )
+        capture_hover = mapping._hover_at(
+            types.SimpleNamespace(target_rig=hover_rig), None, 0, 0
+        )
+    finally:
+        mapping._ray = ray
+        mapping.preview.source_armature = source_armature
+    check(
+        "the nearer rig control is labelled instead of a nearby capture bone",
+        rig_hover is not None and rig_hover[0] == "Target Rig: Foot_CTRL",
+        repr(rig_hover),
+    )
+    check(
+        "the nearer capture bone still wins over a nearby rig control",
+        capture_hover is not None and capture_hover[0] == "CaptureBone",
+        repr(capture_hover),
+    )
     check(
         "nothing is labelled until a bone is under the pointer",
         mapping._track_hover(scene, None, 0, 0) is False and mapping._HOVER["label"] == "",
