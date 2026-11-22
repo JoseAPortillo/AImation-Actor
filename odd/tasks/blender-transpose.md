@@ -1092,6 +1092,7 @@ L28 (2026-11-22, user report verbatim: *"no aparece ningún texto con el nombre
   pointer-ray coordinate conversion; it changes neither stored mappings nor
   bake behavior. The headless smoke pins the callback contract and coordinate
   conversion; the installed interactive screenshot proves the draw path.
-  **Not yet: the user's interactive confirmation** after restarting Blender.
-
+  **Landed as `74aa150`.** The user's Blender process is still running with the
+  old in-memory module, so **the user's interactive confirmation remains
+  pending** after restarting Blender.
 
