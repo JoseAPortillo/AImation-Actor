@@ -91,12 +91,13 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
    pointer is named in the viewport before anything is clicked (user request,
    L27), so the animator never maps blind.
    Checks: headless smoke of the activation refusals, forced REST, the colour
-   transitions, the choices list (control bones + an empty, never a deform
-   bone), link persistence across a
-   capture reload, unlink, and the modal's window refusal; the hover label's
-   naming rule, its empty default, its clearing on finish and the draw handler's
-   early return (the drawn overlay itself is a manual check, like the window);
-   pure ray-picking tests for the click geometry.
+    transitions, the choices list (control bones + an empty, never a deform
+    bone), link persistence across a capture reload, unlink, and the modal's
+    window refusal; the hover label's naming rule, its empty default, clearing
+    on finish, the draw callback's zero-argument contract, its viewer-window
+    gate and window-to-region coordinate conversion (the drawn overlay itself
+    is a manual check, like the window); pure ray-picking tests for the click
+    geometry.
 
 7. **S7 — Rig-agnostic targets.** A link target may be a bone or a plain object,
    because poles are sometimes empties.
@@ -1050,5 +1051,47 @@ L27 (2026-11-22, user instruction verbatim: *"perfecto, necesecito ahora que
   **Not yet: an interactive confirmation** — the user must restart Blender and
   hover a bone.
 
+L28 (2026-11-22, user report verbatim: *"no aparece ningún texto con el nombre
+  de ninguno de los bones, ni del rig ni del esqueleto con la animación al pasar
+  el ratón sobre ellos."*) —
+  **The overlay was registered but its callback could never draw.**
+  (a) **Root cause, measured on Blender 5.2.3.** `draw_handler_add` invokes a
+  callback with exactly its stored `args` tuple. Registering with `args=()`
+  passes **zero** arguments; the initial `def _draw_hover(_space, context)`
+  therefore raised `TypeError` on every redraw. Blender swallowed that callback
+  exception, leaving no label and no visible traceback. The initial headless
+  smoke called it with two fabricated arguments, so it certified the wrong
+  contract. The official 5.2 modal-draw template passes `(self, context)` in
+  `args`; an interactive GUI probe measured the zero-argument registration and
+  captured the handler drawing `PROBE OK`.
+  (b) **Fix.** `_draw_hover()` now takes no parameters and reads the active
+  region, 3D space and window from `bpy.context` during the callback. It gates
+  on `preview.viewer_window()` so the handler registered on the `SpaceView3D`
+  type paints only in the capture viewer, not in the animator's viewport.
+  `preview.tag_viewer_redraw()` is the shared redraw path, called when the
+  tracked label changes and when it is cleared.
+  (c) **The hover ray also had a coordinate offset.** `event.mouse_x/y` are
+  window-relative, while `view3d_utils` expects coordinates relative to the
+  `WINDOW` region. Blender 5.2.3 measured `region.x/y` as window-relative too
+  (default Layout: area and region at `(2, 87)`), so `_region_local` subtracts
+  that origin. This corrects the shared ray used by both hover and click-to-map;
+  the installed-GUI probe projected the probe bone, tracked it back as
+  `L_Ankle`, and captured the label next to the bone.
+  (d) **RED then GREEN, observed.** Before the fix, the draw-contract smoke
+  failed and `_hover_region` was absent. Afterward, Blender smoke **158 -> 160
+  checks green**, `ruff check .` clean. One full pytest run failed only
+  `tests/test_ai_hmr2_adapter.py::test_a_timed_out_worker_is_terminated_not_orphaned`;
+  that test passed isolated and the full suite then passed (exit 0).
+  (e) **Installed copy and GUI evidence.** The 12 install files have matching
+  SHA-256 hashes. A separate Blender 5.2.3 GUI process loaded
+  `mapping.py` from the actual install directory; its registered draw handler
+  rendered the `L_Ankle` label in the captured viewer screenshot. The user's
+  Blender process was already running during the sync, so its in-memory module
+  is still old: restart Blender before retesting.
+  (f) **Risk: none.** This is a visual aid and a correction to the shared
+  pointer-ray coordinate conversion; it changes neither stored mappings nor
+  bake behavior. The headless smoke pins the callback contract and coordinate
+  conversion; the installed interactive screenshot proves the draw path.
+  **Not yet: the user's interactive confirmation** after restarting Blender.
 
 

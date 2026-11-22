@@ -2,8 +2,9 @@
 
 The animator sees the capture in bind pose inside the viewer window and clicks
 the bone they want to drive; a searchable popup lists every control the target
-rig offers — its pose bones plus the empties in the file — and picking one
-stores the link and turns the bone green.
+rig offers — its **non-deform** pose bones plus the empties in the file — and
+picking one stores the link and turns the bone green. While the pointer moves,
+the bone under it is named in the viewport, so nothing is mapped blind.
 
 The gesture lives in the viewer window on purpose. A modal operator only
 receives mouse events from the window it started in (measured on Blender
@@ -83,7 +84,7 @@ _HOVER: dict = {"label": "", "point": None}
 #: ``blf`` font slot and size. ``blf.size`` takes exactly two arguments in 5.2.3
 #: (measured: the three-argument form raises ``TypeError``).
 _HOVER_FONT = 0
-_HOVER_FONT_SIZE = 13
+_HOVER_FONT_SIZE = 15
 
 _HOVER_HANDLE = None
 
@@ -518,10 +519,11 @@ class AIMATION_OT_map_bones(bpy.types.Operator):
             # A draw handler cannot ask Blender where the pointer is, so the
             # modal carries the position to the next redraw. PASS_THROUGH keeps
             # orbit, pan and zoom working while the label follows the pointer.
+            # The repaint is asked of the viewer window rather than of
+            # ``context.area``, because a modal's context area is not something
+            # this can rely on being set.
             if _track_hover(scene, context.window, event.mouse_x, event.mouse_y):
-                area = getattr(context, "area", None)
-                if area is not None:
-                    area.tag_redraw()
+                preview.tag_viewer_redraw()
             return {"PASS_THROUGH"}
         # Everything else (orbit, pan, zoom, the timeline) keeps working: the
         # animator navigates while mapping.
@@ -602,11 +604,25 @@ def _ray(window, mouse_x: float, mouse_y: float):
         for region in area.regions:
             if region.type != "WINDOW":
                 continue
-            coordinate = (mouse_x, mouse_y)
+            coordinate = _region_local(region, mouse_x, mouse_y)
             origin = view3d_utils.region_2d_to_origin_3d(region, region_3d, coordinate)
             direction = view3d_utils.region_2d_to_vector_3d(region, region_3d, coordinate)
             return origin, direction
     return None
+
+
+def _region_local(region, mouse_x: float, mouse_y: float) -> tuple[float, float]:
+    """A pointer position in window space, in the region's own coordinates.
+
+    ``event.mouse_x`` and ``mouse_y`` are window-relative, and so are
+    ``region.x``/``region.y`` — measured on 5.2.3, a 3D view whose area sits at
+    ``(2, 87)`` reports its ``WINDOW`` region at ``(2, 87)`` as well — while
+    every ``bpy_extras.view3d_utils`` projection wants coordinates relative to
+    that region. Handing it window coordinates tilts the ray by the offset:
+    87 pixels of error in the default layout, which only stayed unnoticed
+    because the pick threshold is a generous world-space distance.
+    """
+    return (mouse_x - region.x, mouse_y - region.y)
 
 
 def _inside(area, x: float, y: float) -> bool:
@@ -670,25 +686,56 @@ def _track_hover(owner, window, mouse_x: float, mouse_y: float) -> bool:
 
 
 def _clear_hover() -> None:
-    """Drop the label, so nothing keeps pointing at a bone nobody hovers."""
+    """Drop the label, so nothing keeps pointing at a bone nobody hovers.
+
+    The repaint is asked for here as well: a label cleared without one stays on
+    the screen until the viewport happens to redraw again.
+    """
     _HOVER["label"] = ""
     _HOVER["point"] = None
+    preview.tag_viewer_redraw()
 
 
-def _draw_hover(_space, context) -> None:
+def _hover_region():
+    """The ``(region, region_3d)`` to paint into, or ``None``.
+
+    ``draw_handler_add`` installs on the space *type*, so this callback runs for
+    every 3D view of every window on every redraw — the animator's own viewport
+    included. Measured on 5.2.3: inside a handler ``bpy.context`` does describe
+    the area and window being drawn, and both differ from draw to draw, so the
+    label can be kept where it belongs — beside the capture.
+    """
+    window = preview.viewer_window()
+    if window is None:
+        return None
+    context = bpy.context
+    if getattr(context, "window", None) != window:
+        return None
+    region = getattr(context, "region", None)
+    region_3d = getattr(getattr(context, "space_data", None), "region_3d", None)
+    if region is None or region.type != "WINDOW" or region_3d is None:
+        return None
+    return region, region_3d
+
+
+def _draw_hover() -> None:
     """Paint the hovered bone's name beside it (S4).
 
-    This runs for every 3D view on every redraw, so it leaves first: outside a
-    mapping session ``_HOVER`` is empty and the overlay costs one dict lookup.
+    Declared with **no parameters**, and that is the contract rather than a
+    style: Blender calls a draw handler with exactly the stored ``args`` tuple,
+    and registration stores an empty one. A signature that asks for more raises
+    ``TypeError`` on every redraw, Blender swallows it, and the overlay simply
+    never appears — which is precisely how the first version of this failed on a
+    real screen while every headless check stayed green.
     """
     label = _HOVER["label"]
     point = _HOVER["point"]
     if not label or point is None:
         return
-    region = getattr(context, "region", None)
-    region_3d = getattr(getattr(context, "space_data", None), "region_3d", None)
-    if region is None or region.type != "WINDOW" or region_3d is None:
+    found = _hover_region()
+    if found is None:
         return
+    region, region_3d = found
     corner = view3d_utils.location_3d_to_region_2d(region, region_3d, point)
     if corner is None:  # the bone sits behind the viewport's camera
         return
@@ -740,7 +787,8 @@ def register() -> None:
     for operator in _OPERATORS:
         bpy.utils.register_class(operator)
     # Installed once for the space type, and inert until a mapping session puts
-    # a label in ``_HOVER``: the handler itself checks the empty case first.
+    # a label in ``_HOVER``: the handler leaves on its first line when the state
+    # is empty, and paints only inside the viewer window when it is not.
     if _HOVER_HANDLE is None:
         _HOVER_HANDLE = bpy.types.SpaceView3D.draw_handler_add(
             _draw_hover, (), "WINDOW", "POST_PIXEL"

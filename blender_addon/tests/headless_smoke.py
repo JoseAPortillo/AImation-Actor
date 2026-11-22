@@ -685,18 +685,37 @@ def main() -> None:
         "the hover overlay's draw handler is registered with the add-on",
         mapping._HOVER_HANDLE is not None,
     )
-    # A draw handler runs on every redraw of every 3D view: one that raises turns
-    # the console into a wall of tracebacks and the viewport into a mess.
+    # The failure that made this whole overlay draw nothing on a real screen:
+    # a handler is registered on the space *type* and Blender calls it with
+    # exactly the stored args tuple (measured on 5.2.3 -- ``args=()`` reaches a
+    # callback declared with no parameters, and a signature asking for more gets
+    # none). A handler that raises TypeError dies on every redraw, Blender
+    # swallows it, and the animator just sees no text forever. Headless never
+    # draws, so this is the only way to pin the calling contract.
     mapping._HOVER["label"] = "L_Ankle"
     mapping._HOVER["point"] = mathutils.Vector((0.0, 0.0, 0.0))
     try:
-        mapping._draw_hover(None, types.SimpleNamespace(region=None, space_data=None))
+        mapping._draw_hover()
         survived = True
     except Exception:  # noqa: BLE001 - that is exactly the failure being pinned
         survived = False
     check(
-        "the draw handler leaves when the context carries no viewport region",
+        "the draw handler takes the zero arguments a draw handler sends",
         survived,
+    )
+    # The handler also runs for every 3D view of every window, including the
+    # animator's own. It paints only inside the viewer window, and in
+    # ``--background`` nothing is drawn at all -- the same refusal, checked.
+    check(
+        "the overlay paints nothing outside the viewer window",
+        mapping._hover_region() is None,
+    )
+    # Window-relative pointer coordinates are not region-relative, and the
+    # projection helpers want the region's own origin. Off by the region's
+    # position, a pick lands on the wrong bone.
+    check(
+        "pointer coordinates are converted from window to region space",
+        mapping._region_local(types.SimpleNamespace(x=120, y=60), 300, 200) == (180, 140),
     )
     mapping._clear_hover()
     check(

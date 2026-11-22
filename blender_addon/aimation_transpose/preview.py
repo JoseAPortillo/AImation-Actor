@@ -74,15 +74,17 @@ def show_frame(frame: int) -> None:
     if scene is None or scene.frame_current == frame:
         return
     scene.frame_set(frame)
-    _tag_viewer_redraw()
+    tag_viewer_redraw()
 
 
-def _tag_viewer_redraw() -> None:
+def tag_viewer_redraw() -> None:
     """Ask the windows showing the preview scene to repaint.
 
     The clock advances on a timer while the animator's own window is the active
     one, so nothing else would tell the viewer to repaint: the frame changes and
-    the window keeps showing the pose it last drew.
+    the window keeps showing the pose it last drew. Anything that changes what
+    the viewer *should* show without its own gesture — the hover overlay among
+    them — calls this too.
     """
     scene = bpy.data.scenes.get(props.PREVIEW_SCENE)
     if scene is None:
@@ -461,7 +463,7 @@ def _bind_clock(owner, source: bpy.types.Object, action, fps: float) -> None:
     from . import mapping
 
     mapping.refresh_colours(owner)
-    _tag_viewer_redraw()
+    tag_viewer_redraw()
 
 
 # --------------------------------------------------------------------------- #
