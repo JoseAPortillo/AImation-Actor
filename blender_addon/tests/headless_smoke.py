@@ -562,10 +562,48 @@ def main() -> None:
     scene.collection.objects.link(rig)
     bpy.context.view_layer.objects.active = rig
     bpy.ops.object.mode_set(mode="EDIT")
+    # Control rigs mark the bones an animator manipulates with
+    # ``use_deform = False`` and the ones that skin the mesh with ``True``. Both
+    # kinds live in this fixture, because the picker offers the first kind only.
     edit_bone = rig_data.edit_bones.new("hand_ik")
     edit_bone.head = (0.0, 0.0, 0.0)
     edit_bone.tail = (0.0, 10.0, 0.0)
+    edit_bone.use_deform = False
+    deform_bone = rig_data.edit_bones.new("hand")
+    deform_bone.head = (0.0, 10.0, 0.0)
+    deform_bone.tail = (0.0, 20.0, 0.0)
+    deform_bone.use_deform = True
     bpy.ops.object.mode_set(mode="OBJECT")
+
+    # A rig whose bones are all deform has no control to offer, and that has to
+    # be said by name instead of showing an empty popup (S9). Checked before the
+    # fixture's empty exists: any empty in the file is a legal target, so with
+    # one around the picker is not blocked and there is nothing to refuse.
+    others = bpy.data.objects.new("Deform Only", bpy.data.armatures.new("Deform Only"))
+    scene.collection.objects.link(others)
+    bpy.context.view_layer.objects.active = others
+    bpy.ops.object.mode_set(mode="EDIT")
+    skinned = others.data.edit_bones.new("skinned")
+    skinned.head = (0.0, 0.0, 0.0)
+    skinned.tail = (0.0, 5.0, 0.0)
+    skinned.use_deform = True
+    bpy.ops.object.mode_set(mode="OBJECT")
+    scene.target_rig = others
+    check(
+        "a rig with no non-deform bone is refused by name",
+        "non-deform" in mapping.problem(scene),
+        mapping.problem(scene),
+    )
+    check(
+        "such a rig offers no bone to pick",
+        not any(
+            identifier.startswith("BONE:Deform Only:")
+            for identifier, _ in mapping.build_choices(scene)
+        ),
+        str(list(mapping.build_choices(scene))),
+    )
+    scene.target_rig = None
+
     ctrl = bpy.data.objects.new("ctrl_hand", None)
     scene.collection.objects.link(ctrl)
 
@@ -614,6 +652,14 @@ def main() -> None:
     check(
         "the popup lists the rig's bones",
         any(identifier.startswith("BONE:Test Rig:hand_ik") for identifier, _ in choices),
+        str(choices),
+    )
+    # A rig carries a hundred deform bones for a dozen controls; listing them
+    # all buries the controls the animator actually maps to.
+    check(
+        "the popup offers control bones and never deform bones",
+        any(identifier == "BONE:Test Rig:hand_ik" for identifier, _ in choices)
+        and not any(identifier == "BONE:Test Rig:hand" for identifier, _ in choices),
         str(choices),
     )
     check(

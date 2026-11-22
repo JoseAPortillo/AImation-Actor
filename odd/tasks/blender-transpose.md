@@ -74,8 +74,8 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
    conexión se ha realizado."*
    Interaction, chosen by the user (L16): **a searchable popup in the viewer
    window.** Clicking a capture bone opens a search field listing every control
-   of the target rig (its pose bones plus every empty in the file); typing
-   filters, Enter links. The alternative — clicking the control in the
+   of the target rig (its **non-deform** pose bones plus every empty in the
+   file); typing filters, Enter links. The alternative — clicking the control in the
    animator's own viewport — is impossible as specified: a modal operator only
    receives mouse events from the window it started in, and the skeleton and
    the rig live in different windows.
@@ -86,16 +86,19 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
    turns it grey again; a link is stored by source bone name and repaints on
    whichever capture armature is loaded; `Esc` / right-click ends the session and
    returns the viewer to the pose; the modal refuses, by name, to start anywhere
-   but the viewer window.
+   but the viewer window; a rig whose bones are all deform is refused by name
+   instead of showing an empty popup (user decision, L26).
    Checks: headless smoke of the activation refusals, forced REST, the colour
-   transitions, the choices list (bones + an empty), link persistence across a
+   transitions, the choices list (control bones + an empty, never a deform
+   bone), link persistence across a
    capture reload, unlink, and the modal's window refusal; pure ray-picking
    tests for the click geometry.
 
 7. **S7 — Rig-agnostic targets.** A link target may be a bone or a plain object,
    because poles are sometimes empties.
-   Acceptance: the pick step (the searchable popup) resolves bones of the target
-   armature and objects of type `EMPTY`; the stored reference records
+   Acceptance: the pick step (the searchable popup) resolves the target
+   armature's non-deform bones and objects of type `EMPTY`; the stored reference
+   records
    `kind` + object name + bone name; a link whose control vanished reads as
    missing in the panel instead of painting green.
    Checks: headless smoke of the choices list and of the missing-control count.
@@ -953,6 +956,45 @@ L25 (2026-11-14, user instruction verbatim: *"sincroniza"*, then *"no aparece en
   (e) **Honest state:** `feat/blender-transpose`, HEAD `ac87acf`, tree clean,
   5 commits ahead of `origin`, nothing pushed, no PR. Untested interactively after
   the sync: the Transpose button, L20's popup, L21's rig-in-viewer.
+
+L26 (2026-11-22, user instruction verbatim: *"ya aparece el listado de bones,
+  reduce la lista a solo los bones que no son deformables, no necesitamos todos
+  los bones del rig"*) —
+  **The control picker now offers non-deform bones only.**
+  (a) **The popup works.** The user reports the list now opens after the install
+  sync, so L25(c) is resolved by a sync that finally carried `mapping.py` from
+  this branch, not by a code change. L25's three suspicions are closed as
+  unproven and irrelevant: nothing in `mapping.py` was edited to fix it.
+  (b) **The change:** `mapping._controls(rig)` returns the rig's pose bones whose
+  datablock carries `use_deform = False`, and `_targets` iterates that instead of
+  `rig.pose.bones`. A control rig marks what the animator grabs with
+  `use_deform = False` and what skins the mesh with `True`, so the old list
+  buried a dozen controls under a hundred deform bones. Only the *offer* is
+  filtered: a link already naming a deform bone still resolves, still paints and
+  still bakes, and its **Remove link** entry still appears.
+  (c) **Honest failure moved with it.** `problem()` used to refuse only when the
+  rig had no bones at all; with the filter that would have let an all-deform rig
+  reach `pick_target` and report the generic *"No controls available"* while the
+  rig in fact has sixty bones. It now names the real reason:
+  *"<rig> has no non-deform controls and the file has no empties"*. The empties
+  clause is deliberate — every `EMPTY` in the file is still a legal target, so
+  with one around the picker is not blocked and there is nothing to refuse.
+  (d) **RED then GREEN, observed.** RED: three new smoke checks failed on the
+  unfixed code, and their output is the evidence —
+  `[('BONE:Test Rig:hand_ik', ...), ('BONE:Test Rig:hand', ...),
+  ('EMPTY:ctrl_hand:', ...)]` with the deform `hand` in the list, and
+  `[('BONE:Deform Only:skinned', ...)]` with no refusal. GREEN after the change.
+  (e) **Evidence:** smoke **149 -> 152 checks green**, full pytest **exit 0**,
+  `ruff check .` clean. The fixture gained both bone kinds (`hand_ik`
+  `use_deform = False`, `hand` `True`) and a second all-deform rig, built before
+  the fixture's empty exists — that ordering is load-bearing, because any empty
+  in the file unblocks the picker.
+  (f) **Risk: none.** The filter narrows what a list offers; it touches no
+  stored data, no link resolution, no bake channel and no contract another
+  consumer reads. The smoke pins both directions (control offered, deform not)
+  and the refusal.
+  **Not yet: an interactive confirmation.** The user still has to restart Blender
+  after the re-sync and see the shorter list.
 
 
 

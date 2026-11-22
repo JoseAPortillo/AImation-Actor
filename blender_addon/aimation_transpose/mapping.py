@@ -269,6 +269,20 @@ def unlink(owner, bone: str) -> bool:
 # --------------------------------------------------------------------------- #
 
 
+def _controls(rig):
+    """The rig's non-deform bones: the ones an animator actually manipulates.
+
+    A control rig marks what the animator grabs with ``use_deform = False`` and
+    what skins the mesh with ``True``, so listing every bone buries a dozen
+    controls under a hundred deform bones. Only the *offer* is filtered: a link
+    that already names a deform bone still resolves and still bakes.
+
+    ``pose_bone.bone`` is the datablock carrying the flag — ``PoseBone`` itself
+    has no ``use_deform``.
+    """
+    return [bone for bone in rig.pose.bones if not bone.bone.use_deform]
+
+
 def _targets(owner):
     """Every control a link may point at: identifier, label and its triple.
 
@@ -276,16 +290,16 @@ def _targets(owner):
     ``Remove link`` entry, so unmapping needs no second gesture and no extra
     button: the same popup both sets and clears the link.
 
-    The target rig's pose bones come first, then every empty in the file. One
-    builder feeds both the popup and the lookup table, so confirming a choice
-    never parses the identifier back into parts.
+    The target rig's non-deform bones come first, then every empty in the file.
+    One builder feeds both the popup and the lookup table, so confirming a
+    choice never parses the identifier back into parts.
     """
     pending = getattr(owner, "mapping_pending", "")
     if pending and props.link_of(owner, pending) is not None:
         yield "UNLINK:-:", "Remove link", ("UNLINK", "", "")
     rig = getattr(owner, "target_rig", None)
     if rig is not None and rig.type == "ARMATURE":
-        for bone in rig.pose.bones:
+        for bone in _controls(rig):
             yield (
                 f"BONE:{rig.name}:{bone.name}",
                 f"{rig.name}: {bone.name}",
@@ -321,8 +335,8 @@ def problem(owner) -> str:
         return "Pick a target rig first"
     if rig.type != "ARMATURE":
         return f"{rig.name} is not an armature"
-    if not rig.pose.bones and not any(obj.type == "EMPTY" for obj in bpy.data.objects):
-        return f"{rig.name} has no bones and the file has no empties"
+    if not _controls(rig) and not any(obj.type == "EMPTY" for obj in bpy.data.objects):
+        return f"{rig.name} has no non-deform controls and the file has no empties"
     return ""
 
 
