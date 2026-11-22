@@ -651,6 +651,32 @@ def _hover_text(armature, bone_name: str) -> str:
     return f"{armature.name}: {bone_name}"
 
 
+def _visible_bones(armature):
+    """Bones Blender can display for this armature in its current mode.
+
+    ``Bone.hide`` applies to Edit Mode; ``PoseBone.hide`` hides bones outside
+    Edit Mode. Bone collections add another viewport-visibility gate, including
+    hidden ancestors and solo state. Bones with no collection membership remain
+    visible by default.
+    """
+    editing = getattr(armature, "mode", "OBJECT") == "EDIT"
+    pose_bones = armature.pose.bones
+    for bone in armature.data.bones:
+        if editing:
+            if bone.hide:
+                continue
+        else:
+            pose_bone = pose_bones.get(bone.name)
+            if pose_bone is not None and pose_bone.hide:
+                continue
+        collections = bone.collections
+        if collections and not any(
+            collection.is_visible_effectively for collection in collections
+        ):
+            continue
+        yield bone
+
+
 def _hover_at(owner, window, mouse_x: float, mouse_y: float):
     """``(label, world point)`` for the bone under the pointer, or ``None``.
 
@@ -671,6 +697,13 @@ def _hover_at(owner, window, mouse_x: float, mouse_y: float):
     for armature in candidates:
         if armature is None:
             continue
+        view_layer = getattr(window, "view_layer", None)
+        if (
+            view_layer is not None
+            and hasattr(armature, "visible_get")
+            and not armature.visible_get(view_layer=view_layer)
+        ):
+            continue
         transform = armature.matrix_world
         segments = [
             (
@@ -678,7 +711,7 @@ def _hover_at(owner, window, mouse_x: float, mouse_y: float):
                 tuple(transform @ bone.head_local),
                 tuple(transform @ bone.tail_local),
             )
-            for bone in armature.data.bones
+            for bone in _visible_bones(armature)
         ]
         hit = _pick_hit(segments, tuple(origin), tuple(direction))
         if hit is None or (closest is not None and hit[1] >= closest[0]):

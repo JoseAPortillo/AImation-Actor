@@ -676,6 +676,22 @@ def main() -> None:
         mapping._hover_text(rig, "hand_ik") == "Test Rig: hand_ik",
         mapping._hover_text(rig, "hand_ik"),
     )
+    hidden_pose_bone = rig.pose.bones["hand"]
+    hidden_pose_bone.hide = True
+    check(
+        "a pose-hidden rig bone is excluded from hover candidates",
+        "hand" not in {bone.name for bone in mapping._visible_bones(rig)},
+    )
+    hidden_pose_bone.hide = False
+    hidden_bone_collection = rig.data.collections.new("Hidden Hover Probe")
+    hidden_bone_collection.assign(rig.data.bones["hand"])
+    hidden_bone_collection.is_visible = False
+    check(
+        "a bone in a hidden collection is excluded from hover candidates",
+        "hand" not in {bone.name for bone in mapping._visible_bones(rig)},
+    )
+    hidden_bone_collection.unassign(rig.data.bones["hand"])
+    rig.data.collections.remove(hidden_bone_collection)
     # The capture and rig can sit close together in the viewer. Choosing the
     # first armature that falls inside the generous pick radius makes the
     # capture steal the pointer even when the ray is closer to a rig control.
@@ -683,6 +699,8 @@ def main() -> None:
         def __iter__(self):
             return iter(self.values())
 
+    visible_collection = types.SimpleNamespace(is_visible_effectively=True)
+    hidden_collection = types.SimpleNamespace(is_visible_effectively=False)
     hover_source = types.SimpleNamespace(
         name="Hover Capture",
         matrix_world=mathutils.Matrix.Identity(4),
@@ -692,7 +710,14 @@ def main() -> None:
                     name="CaptureBone",
                     head_local=mathutils.Vector((0.0, 0.0, 0.0)),
                     tail_local=mathutils.Vector((0.0, 0.0, 2.0)),
+                    hide=False,
+                    collections=(),
                 )
+            )
+        ),
+        pose=types.SimpleNamespace(
+            bones=BoneCollection(
+                CaptureBone=types.SimpleNamespace(hide=False),
             )
         ),
     )
@@ -706,7 +731,30 @@ def main() -> None:
                     name="Foot_CTRL",
                     head_local=mathutils.Vector((0.15, 0.0, 0.0)),
                     tail_local=mathutils.Vector((0.15, 0.0, 2.0)),
-                )
+                    hide=False,
+                    collections=(visible_collection,),
+                ),
+                HiddenPose=types.SimpleNamespace(
+                    name="HiddenPose",
+                    head_local=mathutils.Vector((0.08, 0.0, 0.0)),
+                    tail_local=mathutils.Vector((0.08, 0.0, 2.0)),
+                    hide=False,
+                    collections=(visible_collection,),
+                ),
+                HiddenCollection=types.SimpleNamespace(
+                    name="HiddenCollection",
+                    head_local=mathutils.Vector((0.09, 0.0, 0.0)),
+                    tail_local=mathutils.Vector((0.09, 0.0, 2.0)),
+                    hide=False,
+                    collections=(hidden_collection,),
+                ),
+            )
+        ),
+        pose=types.SimpleNamespace(
+            bones=BoneCollection(
+                Foot_CTRL=types.SimpleNamespace(hide=False),
+                HiddenPose=types.SimpleNamespace(hide=True),
+                HiddenCollection=types.SimpleNamespace(hide=False),
             )
         ),
     )
@@ -728,6 +776,29 @@ def main() -> None:
         capture_hover = mapping._hover_at(
             types.SimpleNamespace(target_rig=hover_rig), None, 0, 0
         )
+        hover_rig.data.bones["HiddenEdit"] = types.SimpleNamespace(
+            name="HiddenEdit",
+            head_local=mathutils.Vector((0.09, 0.0, 0.0)),
+            tail_local=mathutils.Vector((0.09, 0.0, 2.0)),
+            hide=True,
+            collections=(visible_collection,),
+        )
+        hover_rig.pose.bones["HiddenEdit"] = types.SimpleNamespace(hide=False)
+        hover_rig.mode = "EDIT"
+        hover_rig.data.bones["HiddenPose"].head_local = mathutils.Vector(
+            (5.0, 0.0, 0.0)
+        )
+        hover_rig.data.bones["HiddenPose"].tail_local = mathutils.Vector(
+            (5.0, 0.0, 2.0)
+        )
+        mapping._ray = lambda *_args: (
+            mathutils.Vector((0.09, -5.0, 1.0)),
+            mathutils.Vector((0.0, 1.0, 0.0)),
+        )
+        edit_hover = mapping._hover_at(
+            types.SimpleNamespace(target_rig=hover_rig), None, 0, 0
+        )
+        hover_rig.mode = "OBJECT"
     finally:
         mapping._ray = ray
         mapping.preview.source_armature = source_armature
@@ -740,6 +811,11 @@ def main() -> None:
         "the nearer capture bone still wins over a nearby rig control",
         capture_hover is not None and capture_hover[0] == "CaptureBone",
         repr(capture_hover),
+    )
+    check(
+        "a bone hidden in Edit Mode is not labelled while the rig is edited",
+        edit_hover is not None and edit_hover[0] == "Target Rig: Foot_CTRL",
+        repr(edit_hover),
     )
     check(
         "nothing is labelled until a bone is under the pointer",

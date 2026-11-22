@@ -90,16 +90,19 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
     instead of showing an empty popup (user decision, L26); the capture bone
     under the pointer is named by bone, and a target-rig bone is named as
     `<object>: <bone>` (user requests, L27 and L29), so the animator never maps
-    blind; when both armatures fall inside the pick radius, the closest
-    world-space bone wins.
+     blind; only bones visible in the viewer can be labelled (visible
+     `PoseBone.hide` state in object/pose mode, `Bone.hide` in Edit Mode, and
+     effective Bone Collection visibility); when both armatures fall inside the
+     pick radius, the closest world-space bone wins.
    Checks: headless smoke of the activation refusals, forced REST, the colour
     transitions, the choices list (control bones + an empty, never a deform
     bone), link persistence across a capture reload, unlink, and the modal's
     window refusal; the hover label's naming rule, its empty default, clearing
     on finish, the draw callback's zero-argument contract, its viewer-window
-    gate, window-to-region coordinate conversion and nearest-bone choice across
-    both armatures (the drawn overlay itself is a manual check, like the
-    window); pure ray-picking tests for the click geometry.
+     gate, window-to-region coordinate conversion, nearest-bone choice across
+     both armatures and exclusion of pose-hidden, edit-hidden, hidden-collection
+     and viewer-invisible bones (the drawn overlay itself is a manual check,
+     like the window); pure ray-picking tests for the click geometry.
 
 7. **S7 — Rig-agnostic targets.** A link target may be a bone or a plain object,
    because poles are sometimes empties.
@@ -1128,3 +1131,39 @@ L29 (2026-11-22, user instruction verbatim: *"perfecto, añade también el
   path is unchanged.
   **Landed as `6a13d02`. Not yet:** the user's interactive confirmation in the
   actual project file.
+
+L30 (2026-11-22, user report verbatim: *"aparecen los nombre de todos los
+  huesos del rig, incluso los no visible"*) —
+  **Hover now considers only bones Blender can show in the viewer.**
+  (a) **Root cause.** `_hover_at` iterated every `armature.data.bones` entry,
+  including hidden bones, so a hidden rig bone could be the closest geometric
+  hit and receive a label despite having no visible counterpart.
+  (b) **Measured API semantics on Blender 5.2.3.** `PoseBone.hide` hides the bone
+  outside Edit Mode; `Bone.hide` hides it in Edit Mode. Bone collections expose
+  `is_visible_effectively`, which accounts for hidden ancestors and solo state.
+  A bone with no collection membership remains visible by default; membership in
+  multiple collections is visible if any membership is effectively visible.
+  The viewer's view layer also determines whether the armature object itself is
+  visible.
+  (c) **Fix.** `_visible_bones` applies the hide flag for the armature's current
+  mode and filters out bones whose collections are all hidden. `_hover_at`
+  skips armature objects hidden from the viewer's own view layer before comparing
+  their world-space segments.
+  (d) **RED then GREEN, observed.** RED: the existing nearer-control case now
+  included a hidden bone exactly on the ray and returned
+  `Target Rig: HiddenCollection` instead of the visible `Foot_CTRL`. GREEN:
+  hidden pose bones and all-hidden-collection bones are excluded in object mode;
+  an edit-hidden bone is excluded in Edit Mode; the visible rig control still
+  wins, and a nearer capture still wins. The smoke additionally uses real
+  Blender PoseBone and BoneCollection RNA to pin both hide mechanisms.
+  (e) **Evidence:** Blender smoke **162 -> 165 checks green**; full pytest
+  passed after the known `test_ai_hmr2_adapter.py::test_a_timed_out_worker_is_terminated_not_orphaned`
+  failure reproduced green in isolation; `ruff check .` clean.
+  (f) **Installed GUI proof.** Blender 5.2.3 loaded the actual installed
+  `mapping.py`, with `HiddenPose.hide = True` and `HiddenCollection` effectively
+  hidden. At a ray passing through both hidden bones, `_track_hover` returned
+  `Target Rig: Foot_CTRL`, and the screenshot showed that label beside the
+  visible control. The 12 installed `.py`/`.toml` files hash-match source.
+  Blender was running during the sync, so the user's current process must restart.
+  (g) **Risk: none.** This narrows only transient hover candidates; it does not
+  alter target choices, stored links, click-to-map behavior or bake data.
