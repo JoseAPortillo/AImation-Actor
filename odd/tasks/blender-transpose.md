@@ -1167,3 +1167,5 @@ L30 (2026-11-22, user report verbatim: *"aparecen los nombre de todos los
   Blender was running during the sync, so the user's current process must restart.
   (g) **Risk: none.** This narrows only transient hover candidates; it does not
   alter target choices, stored links, click-to-map behavior or bake data.
+  **Landed as `94119fa`.** The user's Blender process was open during sync, so
+  **interactive confirmation remains pending** after restart.
