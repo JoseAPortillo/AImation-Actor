@@ -315,6 +315,10 @@ def main() -> None:
         not registered("toggle_preview") and not registered("maximize_viewer"),
     )
     check(
+        "mapping table edit and remove operators are registered",
+        registered("edit_mapping") and registered("remove_mapping"),
+    )
+    check(
         "the playback timer no longer backs the viewer",
         not hasattr(addon, "playback") and "playback" not in sys.modules,
     )
@@ -662,6 +666,269 @@ def main() -> None:
         and not any(identifier == "BONE:Test Rig:hand" for identifier, _ in choices),
         str(choices),
     )
+    # L32: clicking a capture bone only arms it; Ctrl-clicking the visible rig
+    # control completes the link directly and must not open the old picker popup.
+    original_bone_under = mapping._bone_under
+    original_mapping_bpy = mapping.bpy
+    popup_calls = []
+    target_candidates = set()
+    capture_armature = armature
+
+    def mapping_bone_under(
+        _window, _mouse_x, _mouse_y, armature=None, bone_names=None
+    ):
+        if armature is None or armature == capture_armature:
+            return "L_Ankle"
+        if armature != rig:
+            return None
+        candidates = set(bone_names or ())
+        target_candidates.update(candidates)
+        return "hand_ik" if "hand_ik" in candidates and "hand" not in candidates else None
+
+    mapping._bone_under = mapping_bone_under
+    mapping.bpy = types.SimpleNamespace(
+        data=bpy.data,
+        ops=types.SimpleNamespace(
+            aimation=types.SimpleNamespace(
+                pick_target=lambda *args: popup_calls.append(args)
+            )
+        ),
+    )
+    modal_context = types.SimpleNamespace(
+        scene=scene,
+        window=types.SimpleNamespace(),
+    )
+    try:
+        mapping.AIMATION_OT_map_bones.modal(
+            None,
+            modal_context,
+            types.SimpleNamespace(
+                type="LEFTMOUSE", value="PRESS", ctrl=False, mouse_x=20, mouse_y=20
+            ),
+        )
+        pending_source = scene.mapping_pending
+        pending_popup_calls = len(popup_calls)
+        mapping.AIMATION_OT_map_bones.modal(
+            None,
+            modal_context,
+            types.SimpleNamespace(
+                type="LEFTMOUSE", value="PRESS", ctrl=True, mouse_x=20, mouse_y=20
+            ),
+        )
+        direct_link = props.link_of(scene, "L_Ankle")
+    finally:
+        mapping._bone_under = original_bone_under
+        mapping.bpy = original_mapping_bpy
+        scene.mapping_pending = ""
+    check(
+        "a source click arms the capture bone without opening a popup",
+        pending_source == "L_Ankle" and pending_popup_calls == 0,
+        f"pending={pending_source!r} picker_calls={pending_popup_calls}",
+    )
+    check(
+        "Ctrl-clicking a rig control completes the direct mapping",
+        direct_link is not None
+        and direct_link.target_bone == "hand_ik"
+        and scene.mapping_pending == "",
+        f"link={None if direct_link is None else (direct_link.object, direct_link.target_bone)}",
+    )
+    check(
+        "a newly created mapping row becomes selected",
+        scene.mapping_index >= 0
+        and scene.mapping_items[scene.mapping_index].name == "L_Ankle",
+        f"index={scene.mapping_index}",
+    )
+    check(
+        "direct target selection excludes deform rig bones",
+        "hand_ik" in target_candidates and "hand" not in target_candidates,
+        str(target_candidates),
+    )
+    if direct_link is not None:
+        mapping.unlink(scene, "L_Ankle")
+
+    # S7: table fields expose target/source selectors, preserve one row per
+    # source, and support adding and removing rows without bypassing link().
+    if props.link_of(scene, "L_Ankle") is None:
+        mapping.link(scene, "L_Ankle", "BONE", rig.name, "hand_ik")
+    row_index = next(
+        index for index, item in enumerate(scene.mapping_items) if item.name == "L_Ankle"
+    )
+    edit_choices = getattr(mapping, "edit_choices", None)
+    apply_edit = getattr(mapping, "apply_edit", None)
+    target_choices = (
+        edit_choices(scene, "TARGET", row_index) if callable(edit_choices) else []
+    )
+    source_choices = (
+        edit_choices(scene, "SOURCE", row_index) if callable(edit_choices) else []
+    )
+    add_choices = edit_choices(scene, "ADD", -1) if callable(edit_choices) else []
+    target_values = {choice for _identifier, _label, choice in target_choices}
+    source_values = {choice[1] for _identifier, _label, choice in source_choices}
+    add_values = {choice[1] for _identifier, _label, choice in add_choices}
+    check(
+        "the target column selector lists rig controls and empties, not deform bones",
+        ("BONE", rig.name, "hand_ik") in target_values
+        and ("EMPTY", ctrl.name, "") in target_values
+        and ("BONE", rig.name, "hand") not in target_values,
+        str(target_values),
+    )
+    check(
+        "the source column selector lists capture bones",
+        "L_Ankle" in source_values and len(source_values) > 1,
+        str(source_values),
+    )
+    mapping._EDIT_CHOICES.clear()
+    mapping._EDIT_CHOICES.update(
+        (identifier, (label, target))
+        for identifier, label, target in target_choices
+    )
+    edit_items = mapping._edit_items(None, types.SimpleNamespace())
+    mapping._EDIT_CHOICES.clear()
+    check(
+        "mapping field popup serves its frozen choices without context",
+        [identifier for identifier, _label, _description in edit_items]
+        == [identifier for identifier, _label, _target in target_choices],
+        str(edit_items),
+    )
+    check(
+        "Add only offers source bones not already mapped",
+        "L_Ankle" not in add_values and add_values,
+        str(add_values),
+    )
+    new_source = next(iter(add_values), "")
+    add_choice = ("SOURCE", new_source, "")
+    added = (
+        callable(apply_edit)
+        and bool(new_source)
+        and apply_edit(scene, "ADD", -1, add_choice)
+    )
+    draft_index = scene.mapping_index if added else -1
+    check(
+        "Add creates a row for the selected capture bone",
+        added
+        and 0 <= draft_index < len(scene.mapping_items)
+        and scene.mapping_items[draft_index].name == new_source,
+        f"added={added} index={draft_index} source={new_source}",
+    )
+    incomplete = transpose.problem(scene)
+    check(
+        "a new mapping row with no target is counted as unresolved",
+        callable(apply_edit)
+        and added
+        and mapping.unresolved(scene) == 1,
+        f"unresolved={mapping.unresolved(scene)}",
+    )
+    check(
+        "an incomplete row does not discard other valid bone links",
+        added and incomplete == "",
+        incomplete,
+    )
+    baked_links = transpose._links(scene, armature, rig)
+    check(
+        "the bake resolves complete rows and skips an incomplete draft",
+        [item.source_bone for item in baked_links] == ["L_Ankle"],
+        str([item.source_bone for item in baked_links]),
+    )
+    renamed_source = next(
+        (name for name in source_values if name not in {"L_Ankle", new_source}), ""
+    )
+    renamed = (
+        callable(apply_edit)
+        and bool(renamed_source)
+        and apply_edit(
+            scene, "SOURCE", draft_index, ("SOURCE", renamed_source, "")
+        )
+    ) if added else False
+    duplicate_source = (
+        apply_edit(scene, "SOURCE", draft_index, ("SOURCE", "L_Ankle", ""))
+        if added and callable(apply_edit)
+        else True
+    )
+    target_empty = (
+        apply_edit(scene, "TARGET", draft_index, ("EMPTY", ctrl.name, ""))
+        if added and callable(apply_edit)
+        else False
+    )
+    check(
+        "source editing renames the row but refuses a duplicate source",
+        renamed
+        and scene.mapping_items[draft_index].name == renamed_source
+        and not duplicate_source,
+        f"renamed={renamed} duplicate={duplicate_source}",
+    )
+    check(
+        "target editing updates the selected row",
+        target_empty
+        and scene.mapping_items[draft_index].kind == "EMPTY"
+        and scene.mapping_items[draft_index].object == ctrl.name,
+        f"updated={target_empty}",
+    )
+
+    class LinkRowLayout:
+        def __init__(self):
+            self.widgets = []
+            self.operator_context = "EXEC_REGION_WIN"
+
+        def row(self, **_kwargs):
+            return self
+
+        def split(self, **_kwargs):
+            return self
+
+        def column(self, **_kwargs):
+            return self
+
+        def operator(self, identifier, text="", icon="NONE"):
+            widget = types.SimpleNamespace(index=None, field="")
+            self.widgets.append(
+                ("operator", identifier, text, icon, widget, self.operator_context)
+            )
+            return widget
+
+        def label(self, text="", **_kwargs):
+            self.widgets.append(("label", text))
+
+        def prop(self, _item, property_name, text=""):
+            self.widgets.append(("prop", property_name, text))
+
+    row_layout = LinkRowLayout()
+    if added:
+        ui.AIMATION_UL_links.draw_item(
+            None, None, row_layout, scene, scene.mapping_items[draft_index],
+            0, scene, "mapping_items", draft_index, 0
+        )
+    controls = [
+        (widget[1], widget[2], widget[4].field, widget[5])
+        for widget in row_layout.widgets
+        if widget[0] == "operator"
+    ]
+    props_drawn = [
+        widget[1] for widget in row_layout.widgets if widget[0] == "prop"
+    ]
+    check(
+        "mapping rows draw target, source, then mode",
+        len(controls) == 2
+        and controls[0][1] == f"{ctrl.name} (empty)"
+        and controls[0][2] == "TARGET"
+        and controls[0][3] == "INVOKE_REGION_WIN"
+        and controls[1][1] == renamed_source
+        and controls[1][2] == "SOURCE"
+        and controls[1][3] == "INVOKE_REGION_WIN"
+        and props_drawn == ["mode"],
+        f"controls={controls} props={props_drawn}",
+    )
+    removed = (
+        mapping.remove_at(scene, draft_index)
+        if added and hasattr(mapping, "remove_at")
+        else False
+    )
+    check(
+        "Remove deletes the selected mapping row",
+        removed and props.link_of(scene, renamed_source) is None,
+        f"removed={removed}",
+    )
+    mapping.unlink(scene, "L_Ankle")
+
     # S4: a hover overlay names the bone under the pointer, so nobody maps blind.
     # The draw handler only runs in an interactive viewport; what is pinned here
     # is the naming rule, the empty default and the clear on finish — the three

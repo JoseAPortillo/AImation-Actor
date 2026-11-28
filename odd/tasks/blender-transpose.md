@@ -65,53 +65,66 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
 4. **S4 — A-pose, grey/green mapping surface.** The skeleton is shown in rest
    pose with unmapped bones grey; clicking a bone asks for its control;
    a completed link turns that bone green.
-   User, verbatim: *"de forma visual, tendremos un esqueleto en a-pose dentro
+    User, verbatim: *"de forma visual, tendremos un esqueleto en a-pose dentro
    de la ventana de la tool, el usuario marcara las parte del esqueleto que
    quiere transponer, el esqueleto aparece gris si pulsa un bone de ese
    esqueleto te pedirá que selecciones el control que corresponda a ese hueso.
    ej: si pulso el hueso de la mano en el UI tendría que seleccionar el control
-   de la mano en el rig. una vez seleccionado este hueso se tornará verde si la
-   conexión se ha realizado."*
-   Interaction, chosen by the user (L16): **a searchable popup in the viewer
-   window.** Clicking a capture bone opens a search field listing every control
-   of the target rig (its **non-deform** pose bones plus every empty in the
-   file); typing filters, Enter links. The alternative — clicking the control in the
-   animator's own viewport — is impossible as specified: a modal operator only
-   receives mouse events from the window it started in, and the skeleton and
-   the rig live in different windows.
-   Acceptance: `pose_position = 'REST'` while mapping (the Bind pose toggle is
-   disabled for the session); per-bone custom colours (grey -> pending -> green)
-   via `Bone.color.custom.normal` + `show_bone_colors`, on both the bone and the
-   pose bone; an already-linked bone opens its popup with **Remove link**, which
-   turns it grey again; a link is stored by source bone name and repaints on
-   whichever capture armature is loaded; `Esc` / right-click ends the session and
-   returns the viewer to the pose; the modal refuses, by name, to start anywhere
-   but the viewer window; a rig whose bones are all deform is refused by name
-    instead of showing an empty popup (user decision, L26); the capture bone
-    under the pointer is named by bone, and a target-rig bone is named as
-    `<object>: <bone>` (user requests, L27 and L29), so the animator never maps
-     blind; only bones visible in the viewer can be labelled (visible
-     `PoseBone.hide` state in object/pose mode, `Bone.hide` in Edit Mode, and
-     effective Bone Collection visibility); when both armatures fall inside the
-     pick radius, the closest world-space bone wins.
-   Checks: headless smoke of the activation refusals, forced REST, the colour
-    transitions, the choices list (control bones + an empty, never a deform
-    bone), link persistence across a capture reload, unlink, and the modal's
-    window refusal; the hover label's naming rule, its empty default, clearing
-    on finish, the draw callback's zero-argument contract, its viewer-window
-     gate, window-to-region coordinate conversion, nearest-bone choice across
-     both armatures and exclusion of pose-hidden, edit-hidden, hidden-collection
-     and viewer-invisible bones (the drawn overlay itself is a manual check,
-     like the window); pure ray-picking tests for the click geometry.
+    de la mano en el rig. una vez seleccionado este hueso se tornará verde si la
+    conexión se ha realizado."*
+    User, verbatim (L32): *"para el retarget, cuando seleccionamos un hueso del
+    esqueleto importando con la captura con el ratón, inmediatamente despues
+    podremos seleccionar con ctrl+click un control al que hacer el retarget."*
+   Interaction, chosen by the user (L16) and superseded for direct mapping by
+   L32: **normal-click a capture bone, then Ctrl-click its rig control in the
+   viewer.** The capture and rig are both shown in that same viewer window, so
+   both clicks reach the mapping modal. Searchable selectors remain for editing
+   the names in the mapping table and adding a row; targets include the rig's
+   **non-deform** bones plus every empty in the file.
+    Acceptance: `pose_position = 'REST'` while mapping (the Bind pose toggle is
+    disabled for the session); a normal click on a capture bone marks it pending,
+    and Ctrl-clicking a visible non-deform rig control creates or replaces the
+    link; per-bone custom colours (grey -> pending -> green) via
+    `Bone.color.custom.normal` + `show_bone_colors`, on both the bone and the
+    pose bone; removing its mapping row turns its source bone grey again; a link
+    is stored by source bone name and repaints on whichever capture armature is
+    loaded; `Esc` / right-click ends the session and returns the viewer to the
+    pose; the modal refuses, by name, to start anywhere but the viewer window; a
+    rig whose bones are all deform is refused by name instead of showing an empty
+    popup (user decision, L26); capture and rig hover labels name only visible
+    bones (user requests, L27-L30).
+    Checks: headless smoke of the activation refusals, forced REST, colour
+    transitions, direct source-click then Ctrl-click target mapping, mode
+    presets, link persistence across a capture reload, unlink, and the modal's
+    window refusal; hover visibility, naming, and ray selection; the direct
+    gesture and overlay appearance are manual GUI checks.
 
 7. **S7 — Rig-agnostic targets.** A link target may be a bone or a plain object,
-   because poles are sometimes empties.
-   Acceptance: the pick step (the searchable popup) resolves the target
-   armature's non-deform bones and objects of type `EMPTY`; the stored reference
-   records
-   `kind` + object name + bone name; a link whose control vanished reads as
-   missing in the panel instead of painting green.
-   Checks: headless smoke of the choices list and of the missing-control count.
+    because poles are sometimes empties.
+    User, verbatim (L32): *"en el listado del addon, debemos tener, columna con
+    nombre del control del rig, seguido columna con nombre del bone del
+    esqueleto importado, otra columna como esta ahora, con, translate, rotation
+    o full.
+    El usuario debe poder cambiar el nombre del control y el nombre del bone al
+    que esta haciendo el retarget, haciendo click sobre el nombre debe aparecer
+    un listado de los controles del rig o de los bones del esqueleto importado,
+    según corresponda.
+    En el listado del addon con esta información nombres de controles y nombres
+    de huesos, debe poderse borrar lineas o añadirlas para darle al usuario mas
+    control a la hora de hacer el retarget."*
+    Acceptance: a mapping list shows target control, imported capture bone, then
+    the existing `POSITION` / `ROTATION` / `FULL` mode; clicking either name
+    opens a searchable selector of rig controls/empties or imported capture
+    bones, respectively. Add opens a selector of unmapped capture bones and
+    creates a row; Remove deletes the selected row; one source bone cannot be
+    mapped twice. Targets may be non-deform rig bones or `EMPTY` objects; the
+    stored reference records `kind` + object name + bone name. Incomplete or
+    missing targets are visibly counted and never treated as links; the bake
+    continues with other valid bone links, while its zero-valid-bone-link refusal
+    remains.
+    Checks: headless smoke of ordered row fields, selector snapshots, add/remove,
+    uniqueness and missing-control validation; manual check of editable columns
+    and the add/remove buttons in Blender.
 
 5. **S5 — Transpose.** One button moves the capture's animation onto the mapped
    controls of the selected rig.
@@ -172,7 +185,7 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
 | -- | ---- | ----- | ------ | ------ |
 | T1 | S1, S2, S9 | inline | done | `f840ac3` (PR #9) — Add-on package: extension manifest, preferences, capture listing, preview scene, import/refresh into it, panel + UIList. RED/GREEN: pure `captures`/`clock` tests; `headless_smoke.py` checks the preview scene owns the only armature, the working scene owns none, and a missing folder/capture fails named. |
 | T2 | S1, S9 | inline | done | `964f8ea` + `3973574` + `2a719b7` (PR #9) — Viewer controls moved into the tool panel, the viewer window's own timeline plays/scrubs the capture, `Import Capture` single-file, capture-list `Remove`. Also `dccef35` (viewer animates, panel reachable from it) and `da89a8b` (legacy importer + `automatic_bone_orientation`). The timer clock, play button, frame slider and maximize toggle were removed by user decision (L14). RED/GREEN: `clock.frame_at` tests (advance, truncate, wrap, non-zero range start, no rate, empty and single-frame ranges); smoke checks the frame range/rate binding, the working scene restored to 24 fps / 1-250 / frame 7 after an import, and that removing a row never schedules a load of the row the clamp lands on. The window itself is a manual check. |
-| T3 | S4, S7 | inline | in progress | `a87a8a1` (PR #9) — Click-to-map surface: `picking.py` (pure ray↔segment picking, 10 RED->GREEN tests), `mapping.py` (session, grey/amber/green colours, link store, target-control choices, `map_bones`/`pick_target`/`finish_mapping`), the Mapping box + Target-rig field, the colour refresh on every capture load, and the S4/S7 acceptance rewrite. Route evidence: understood from L4 platform facts plus bounded reads; one independent piece of behavior, no Writer trigger reason. RED/GREEN: smoke 66 -> 91 checks, one mutation test per claimed hook (colour refresh on reload, pending amber, forced REST). Follow-up `00bea55` (PR #9, L18): the picker's list is frozen when the popup opens, `invoke` refuses an empty picker by name, and the Mapping box reports the control count or the blockage; smoke 91 -> 96 checks. **Reopened (L19):** the user's retest still shows an empty popup, so S4's acceptance is not met. L20 measured the real root cause and `b044320` fixes it: `from __future__ import annotations` in `mapping.py` turned the operator's `choice` annotation into a string, which Blender evaluates without this module's globals, so the `items` lambda raised `NameError: name '_items' is not defined` at every draw and Blender drew no rows; the future import is gone, two smoke checks guard the annotation shape and the callback's globals (smoke 96 -> 99 checks), and a GUI probe that invokes the operator now reports `NameError count: 0`. Still `in progress` until the user's interactive retest confirms the popup lists controls. L21 also lands the rig in the viewer for the session (`16a0333`: linked into `AImation Target`, forced `REST`, unlinked and restored on finish), so both changes await the same interactive retest. |
+| T3 | S4, S7 | inline | in progress | `a87a8a1` (PR #9), `00bea55`, `b044320`, `16a0333`, `94119fa` — Existing click-to-map surface, rig-in-viewer, picker and hover fixes; prior interactive popup/hover defects are now resolved (L26-L31). **Expanded by L32:** direct source-click then Ctrl-click target selection; editable target/source/mode columns; Add/Remove mapping rows. Route remains inline: one behavior sharing the existing mapping model, modal and UIList, with no Writer trigger. RED/GREEN and current checks will be recorded here when the expanded S4/S7 acceptance is implemented. |
 | T4 | S5, S6 | inline | done | `513ab00` — see L23. Transpose bake: `retarget.py` (pure: rest offset `O`, `T = S·O`, `S = T·O⁻¹`, per-link modes, `keyed_frames`), `tests/test_blender_addon_retarget.py` (21 cases green), `transpose.py` (`problem`, `keyed_frames`, `bake`, `AIMATION_OT_transpose`), `MappingItem.mode` + `scene.mapping_index`, `mapping.link` mode preset with `_carries_ik`, `resolves` made public, `AIMATION_UL_links` + the Transpose box. Route evidence: one understood unit, no Writer trigger reason; the math was settled by six throwaway bpy probes recorded in L22. RED/GREEN: smoke 103 -> 143 checks, mutation-tested (6 of 9 caught, the 3 that survived and why in L23), full pytest 526 green, `ruff check .` clean. Pending: the animator's interactive retest after the install sync. Follow-up `8e8e593` (L24): the independent verifier's blocker — a failed bake left the half-built action behind — plus axis-angle restore; smoke 143 -> 149 checks, retarget cases 21 -> 23. |
 | T5 | S8 | inline | pending | Return bake onto the production skeleton + export. |
 
@@ -1173,3 +1186,53 @@ L30 (2026-11-22, user report verbatim: *"aparecen los nombre de todos los
 L31 (2026-11-22, user confirmation verbatim: *"confirmado, los husos ocultos ya
   no muestran etiquetas"*) — **L30's interactive acceptance is confirmed.** Hidden
   bones no longer receive hover labels in the user's project.
+
+L32 (2026-11-28, user request verbatim:
+  *"vamos a hacer unos cambios para que el addon sea lo mas sencillo de usar
+  para el animador/usuario, ahora mismo es poco claro y tedioso.
+  Vamos a hacer las dos siguientes funcionalidades:
+  1. para el retarget, cuando seleccionamos un hueso del esqueleto importando
+  con la captura con el ratón, inmediatamente despues podremos seleccionar con
+  ctrl+click un control al que hacer el retarget.
+  2. en el listado del addon, debemos tener, columna con nombre del control del
+  rig, seguido columna con nombre del bone del esqueleto importado, otra columna
+  como esta ahora, con, translate, rotation o full.
+  El usuario debe poder cambiar el nombre del control y el nombre del bone al
+  que esta haciendo el retarget, haciendo click sobre el nombre debe aparecer
+  un listado de los controles del rig o de los bones del esqueleto importado,
+  según corresponda.
+  En el listado del addon con esta información nombres de controles y nombres
+  de huesos, debe poderse borrar lineas o añadirlas para darle al usuario mas
+  control a la hora de hacer el retarget."*) —
+  **S4/S7 expanded; T3 remains in progress, route inline.** The normal click on a
+  source followed by Ctrl-click on a rig control replaces the popup as the
+  direct mapping gesture; searchable selectors remain for editing either name
+  in the list and for Add. Empty targets remain available in the target selector
+  to preserve S7. The two requests share the existing `MappingItem`, `link`,
+  modal and `AIMATION_UL_links` behavior, so they are one integrated unit with
+  no Writer trigger.
+
+L32 (2026-11-28, user request verbatim:
+  *"vamos a hacer unos cambios para que el addon sea lo mas sencillo de usar
+  para el animador/usuario, ahora mismo es poco claro y tedioso.
+  Vamos a hacer las dos siguientes funcionalidades:
+  1. para el retarget, cuando seleccionamos un hueso del esqueleto importando
+  con la captura con el ratón, inmediatamente despues podremos seleccionar con
+  ctrl+click un control al que hacer el retarget.
+  2. en el listado del addon, debemos tener, columna con nombre del control del
+  rig, seguido columna con nombre del bone del esqueleto importado, otra columna
+  como esta ahora, con, translate, rotation o full.
+  El usuario debe poder cambiar el nombre del control y el nombre del bone al
+  que esta haciendo el retarget, haciendo click sobre el nombre debe aparecer
+  un listado de los controles del rig o de los bones del esqueleto importado,
+  según corresponda.
+  En el listado del addon con esta información nombres de controles y nombres
+  de huesos, debe poderse borrar lineas o añadirlas para darle al usuario mas
+  control a la hora de hacer el retarget."*) —
+  **S4/S7 expanded; T3 remains in progress, route inline.** The normal click on a
+  source followed by Ctrl-click on a rig control replaces the popup as the
+  direct mapping gesture; searchable selectors remain for editing either name
+  in the list and for Add. Empty targets remain available in the target selector
+  to preserve S7. The two requests share the existing `MappingItem`, `link`,
+  modal and `AIMATION_UL_links` behavior, so they are one integrated unit with
+  no Writer trigger.

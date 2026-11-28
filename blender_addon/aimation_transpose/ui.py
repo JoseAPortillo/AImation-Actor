@@ -16,6 +16,17 @@ from . import mapping, prefs, preview, props, transpose
 __all__ = ["AIMATION_PT_transpose", "AIMATION_UL_captures", "AIMATION_UL_links"]
 
 
+def _link_columns(layout):
+    """The same target/source/mode split for headers and UIList rows."""
+    split = layout.split(factor=0.32, align=True)
+    target = split.column(align=True)
+    remainder = split.column(align=True)
+    split = remainder.split(factor=0.58, align=True)
+    source = split.column(align=True)
+    mode = split.column(align=True)
+    return target, source, mode
+
+
 class AIMATION_UL_captures(bpy.types.UIList):
     """One row per capture FBX found in the capture folder (S2)."""
 
@@ -29,21 +40,59 @@ class AIMATION_UL_captures(bpy.types.UIList):
 
 
 class AIMATION_UL_links(bpy.types.UIList):
-    """One row per mapped bone, with the mode its link drives (S6).
-
-    The mode lives in the row, next to the bone it belongs to: an animator
-    deciding "this foot takes the whole transform" is looking at that foot, not
-    at a separate settings panel.
-    """
+    """Editable target/source columns followed by the per-link mode (S7)."""
 
     bl_idname = "AIMATION_UL_links"
 
     def draw_item(
         self, context, layout, data, item, icon, active_data, active_propname, index, flt_flag
     ):
-        row = layout.row(align=True)
-        row.label(text=item.name, icon="BONE_DATA")
-        row.prop(item, "mode", text="")
+        target_column, source_column, mode_column = _link_columns(layout)
+        target_label = _target_label(data, item)
+        target_column.operator_context = "INVOKE_REGION_WIN"
+        target = target_column.operator(
+            "aimation.edit_mapping",
+            text=target_label,
+            icon="DOT" if item.kind == "EMPTY" else "BONE_DATA",
+        )
+        target.index = index
+        target.field = "TARGET"
+        source_column.operator_context = "INVOKE_REGION_WIN"
+        source = source_column.operator(
+            "aimation.edit_mapping",
+            text=_source_label(item),
+            icon="BONE_DATA",
+        )
+        source.index = index
+        source.field = "SOURCE"
+        mode_column.prop(item, "mode", text="")
+
+
+def _target_label(scene, item) -> str:
+    """The target column's readable value, including missing or empty targets."""
+    if item.kind == "EMPTY":
+        if not item.object:
+            return "Choose control"
+        label = f"{item.object} (empty)"
+        return label if mapping.resolves(item) else f"{label} (missing)"
+    if not item.target_bone:
+        return "Choose control"
+    label = (
+        item.target_bone
+        if scene.target_rig is not None and item.object == scene.target_rig.name
+        else f"{item.object}: {item.target_bone}"
+    )
+    return label if mapping.resolves(item) else f"{label} (missing)"
+
+
+def _source_label(item) -> str:
+    """Show when a stored source bone no longer exists in the loaded capture."""
+    source = preview.source_armature()
+    if not item.name:
+        return "Choose capture bone"
+    if source is not None and item.name not in source.data.bones:
+        return f"{item.name} (missing)"
+    return item.name
 
 
 class AIMATION_PT_transpose(bpy.types.Panel):
@@ -64,6 +113,9 @@ class AIMATION_PT_transpose(bpy.types.Panel):
         scene = props.tool_scene(context)
         if scene is None:  # poll guarantees this, but a stale redraw can beat it
             return
+        # The mapping table needs room for its three editable columns at the
+        # default sidebar width; Blender still lets the animator widen it further.
+        layout.ui_units_x = 16
         preferences = prefs.preferences(context)
 
         if preferences is None:
@@ -131,31 +183,33 @@ class AIMATION_PT_transpose(bpy.types.Panel):
         elif rig.type != "ARMATURE":
             mapping_box.label(text=f"{rig.name} is not an armature", icon="ERROR")
 
-        # A picker with nothing to offer must say why before the animator
-        # clicks a bone and gets an empty search field (S9).
+        # The table's target selector must explain an empty choice set (S9).
         blockage = mapping.problem(scene)
         if blockage:
             mapping_box.label(text=blockage, icon="ERROR")
         else:
             controls = mapping.available(scene)
             mapping_box.label(
-                text=f"{controls} control(s) to pick from",
+                text=f"{controls} target(s) available in the mapping table",
                 icon="CHECKMARK",
             )
 
         linked = len(scene.mapping_items)
         mapping_box.label(
-            text=f"{linked} bone(s) linked",
+            text=f"{linked} mapping row(s)",
             icon="CHECKMARK" if linked else "DOT",
         )
         missing = mapping.unresolved(scene)
         if missing:
-            mapping_box.label(text=f"{missing} link(s) point at missing controls", icon="ERROR")
+            mapping_box.label(
+                text=f"{missing} link(s) are incomplete or point at missing controls",
+                icon="ERROR",
+            )
 
         if scene.mapping_active:
             if scene.mapping_pending:
                 mapping_box.label(
-                    text=f"{scene.mapping_pending}: pick its control", icon="TIME"
+                    text=f"{scene.mapping_pending}: Ctrl-click its rig control", icon="TIME"
                 )
             else:
                 mapping_box.label(text="Click a capture bone in the viewer", icon="INFO")
@@ -170,17 +224,48 @@ class AIMATION_PT_transpose(bpy.types.Panel):
             mapping_box.operator("aimation.map_bones", text="Map bones", icon="BONE_DATA")
 
         bake_box = layout.box()
+        # Three readable name/mode columns need more than the default narrow
+        # sidebar width; this sets a modest minimum without changing the window.
+        bake_box.ui_units_x = 16
         bake_box.label(text="Transpose", icon="ARMATURE_DATA")
-        if linked:
-            bake_box.template_list(
-                "AIMATION_UL_links",
-                "",
-                scene,
-                "mapping_items",
-                scene,
-                "mapping_index",
-                rows=4,
-            )
+        header_target, header_source, header_mode = _link_columns(bake_box)
+        header_target.label(text="Rig control")
+        header_source.label(text="Capture bone")
+        header_mode.label(text="Mode")
+        links_row = bake_box.row()
+        links_row.enabled = not scene.mapping_active
+        links_row.template_list(
+            "AIMATION_UL_links",
+            "",
+            scene,
+            "mapping_items",
+            scene,
+            "mapping_index",
+            rows=4,
+        )
+        actions = links_row.column(align=True)
+        actions.enabled = not scene.mapping_active
+        source = preview.source_armature()
+        mapped_sources = {item.name for item in scene.mapping_items if item.name}
+        add_column = actions.column(align=True)
+        add_column.enabled = (
+            not scene.mapping_active
+            and source is not None
+            and any(bone.name not in mapped_sources for bone in source.data.bones)
+        )
+        add_column.operator_context = "INVOKE_REGION_WIN"
+        add = add_column.operator("aimation.edit_mapping", text="", icon="ADD")
+        add.field = "ADD"
+        add.index = -1
+        remove_column = actions.column(align=True)
+        remove_column.enabled = (
+            not scene.mapping_active
+            and bool(linked)
+            and 0 <= scene.mapping_index < linked
+        )
+        remove_column.operator_context = "EXEC_REGION_WIN"
+        remove = remove_column.operator("aimation.remove_mapping", text="", icon="X")
+        remove.index = scene.mapping_index
         # The bake's own refusal is drawn before the button: a click that
         # explains itself only afterwards reads as a broken tool (S9).
         refusal = transpose.problem(scene)

@@ -1,16 +1,16 @@
 """Click-to-map surface: link capture bones to rig controls (S4, S7).
 
-The animator sees the capture in bind pose inside the viewer window and clicks
-the bone they want to drive; a searchable popup lists every control the target
-rig offers — its **non-deform** pose bones plus the empties in the file — and
-picking one stores the link and turns the bone green. While the pointer moves,
-the bone under it is named in the viewport, so nothing is mapped blind.
+The animator sees the capture in bind pose beside the rig in the viewer window.
+A normal click selects the capture bone; Ctrl-clicking a visible, non-deform
+rig control stores the link and turns the capture bone green. The mapping table
+also lets the animator choose either name from a searchable selector, change the
+transfer mode, and add or remove rows. While the pointer moves, the bone under
+it is named in the viewport, so nothing is mapped blind.
 
 The gesture lives in the viewer window on purpose. A modal operator only
 receives mouse events from the window it started in (measured on Blender
-5.2.3), and the capture skeleton lives in the viewer while the rig lives in the
-animator's own viewport. The target control is therefore chosen from a popup
-opened by the same window, never by a second click somewhere else.
+5.2.3), so both armatures are shown in the same viewer scene during mapping
+while the rig remains in the animator's own scene.
 
 Everything here is ``bpy`` shell. The ray mathematics is pure and lives in
 :mod:`picking`, which the repository's pytest run covers.
@@ -43,14 +43,19 @@ __all__ = [
     "AIMATION_OT_finish_mapping",
     "AIMATION_OT_map_bones",
     "AIMATION_OT_pick_target",
+    "AIMATION_OT_edit_mapping",
+    "AIMATION_OT_remove_mapping",
     "activate",
+    "apply_edit",
     "available",
     "build_choices",
+    "edit_choices",
     "finish",
     "link",
     "problem",
     "refresh_colours",
     "resolves",
+    "remove_at",
     "unlink",
 ]
 
@@ -73,6 +78,10 @@ _MIN_PICK_EXTENT = 1.0
 _CHOICES: dict[str, tuple[str, tuple[str, str, str]]] = {}
 
 _NO_CHOICE = "__none__"
+
+#: A frozen target/source-choice snapshot for the mapping table's field popups.
+_EDIT_CHOICES: dict[str, tuple[str, tuple[str, str, str]]] = {}
+_EDIT_NONE = "__no_mapping_choice__"
 
 #: The bone the pointer is over, and the world point to hang its name on. Empty
 #: whenever no bone is under the pointer, which is what keeps the overlay
@@ -214,30 +223,51 @@ def _paint(armature, bone_name: str, colour: tuple[float, float, float]) -> None
 # --------------------------------------------------------------------------- #
 
 
-def link(owner, bone: str, kind: str, object_name: str, target_bone: str = "") -> None:
+def link(
+    owner,
+    bone: str,
+    kind: str,
+    object_name: str,
+    target_bone: str = "",
+    *,
+    item=None,
+) -> bool:
     """Store (or replace) ``bone``'s link to one rig control (S7).
 
     A new — or retargeted — link gets its S6 mode preset: an IK target takes the
     full transform, a capture root takes the captured displacement, everything
-    else is FK rotation. Re-picking the *same* target leaves the mode alone, so
-    an animator who changed it does not lose that choice to a stray re-link.
+    else is FK rotation. Editing either name on an existing row passes ``item``
+    so this same storage path preserves uniqueness, mode presets and colour
+    refresh. Re-picking the same source/target leaves the mode alone.
     """
-    item = props.link_of(owner, bone)
-    fresh = item is None
+    if not bone:
+        return False
+    existing = props.link_of(owner, bone)
+    if item is not None and existing is not None and existing != item:
+        return False
     if item is None:
+        item = existing
+    fresh = item is None
+    if fresh:
         item = owner.mapping_items.add()
-        item.name = bone
-    changed = (item.kind, item.object, item.target_bone) != (
+    changed = (item.name, item.kind, item.object, item.target_bone) != (
+        bone,
         kind,
         object_name,
         target_bone,
     )
+    item.name = bone
     item.kind = kind
     item.object = object_name
     item.target_bone = target_bone
     if fresh or changed:
         item.mode = _preset_mode(owner, bone, kind, object_name, target_bone)
+    owner.mapping_index = next(
+        index for index, existing_item in enumerate(owner.mapping_items)
+        if existing_item.name == bone
+    )
     refresh_colours(owner)
+    return True
 
 
 def _preset_mode(owner, bone: str, kind: str, object_name: str, target_bone: str) -> str:
@@ -271,13 +301,92 @@ def _carries_ik(rig, bone_name: str) -> bool:
     return False
 
 
+def remove_at(owner, index: int) -> bool:
+    """Remove the selected mapping row, so its source bone turns grey (S7)."""
+    if index < 0 or index >= len(owner.mapping_items):
+        return False
+    owner.mapping_items.remove(index)
+    owner.mapping_index = min(index, len(owner.mapping_items) - 1)
+    refresh_colours(owner)
+    return True
+
+
 def unlink(owner, bone: str) -> bool:
     """Drop ``bone``'s link, so it turns grey again (S4)."""
     for index, item in enumerate(owner.mapping_items):
         if item.name == bone:
-            owner.mapping_items.remove(index)
-            refresh_colours(owner)
-            return True
+            return remove_at(owner, index)
+    return False
+
+
+def edit_choices(owner, field: str, index: int = -1) -> list:
+    """Frozen-menu candidates for adding or editing one mapping row."""
+    if field in {"ADD", "SOURCE"}:
+        source = preview.source_armature()
+        if source is None:
+            return []
+        excluded = {
+            item.name
+            for row_index, item in enumerate(owner.mapping_items)
+            if item.name and (field == "ADD" or row_index != index)
+        }
+        if field == "SOURCE" and (
+            index < 0 or index >= len(owner.mapping_items)
+        ):
+            return []
+        return [
+            (f"SOURCE:{bone.name}", bone.name, ("SOURCE", bone.name, ""))
+            for bone in source.data.bones
+            if bone.name not in excluded
+        ]
+    if field == "TARGET":
+        if index < 0 or index >= len(owner.mapping_items):
+            return []
+        return [
+            (identifier, label, target)
+            for identifier, label, target in _targets(owner)
+            if target[0] != "UNLINK"
+        ]
+    return []
+
+
+def apply_edit(owner, field: str, index: int, target: tuple) -> bool:
+    """Apply a frozen row-choice through ``link`` so its invariants stay shared."""
+    if target not in {
+        choice for _identifier, _label, choice in edit_choices(owner, field, index)
+    }:
+        return False
+    if field == "ADD":
+        _kind, source_bone, _target_bone = target
+        rig = getattr(owner, "target_rig", None)
+        object_name = (
+            rig.name if rig is not None and rig.type == "ARMATURE" else ""
+        )
+        return link(owner, source_bone, "BONE", object_name, "")
+    if index < 0 or index >= len(owner.mapping_items):
+        return False
+    item = owner.mapping_items[index]
+    owner.mapping_index = index
+    if field == "SOURCE":
+        _kind, source_bone, _target_bone = target
+        return link(
+            owner,
+            source_bone,
+            item.kind,
+            item.object,
+            item.target_bone,
+            item=item,
+        )
+    if field == "TARGET":
+        kind, object_name, target_bone = target
+        return link(
+            owner,
+            item.name,
+            kind,
+            object_name,
+            target_bone,
+            item=item,
+        )
     return False
 
 
@@ -460,13 +569,51 @@ def _refusal(context) -> str | None:
     return None
 
 
+def _mapping_click(owner, window, mouse_x: float, mouse_y: float, ctrl: bool) -> str:
+    """Handle the two-step gesture: click a source, then Ctrl-click its target."""
+    if ctrl:
+        source_bone = getattr(owner, "mapping_pending", "")
+        if not source_bone:
+            return "Click a capture bone before Ctrl-clicking its control"
+        rig = getattr(owner, "target_rig", None)
+        if rig is None or rig.type != "ARMATURE":
+            return "Pick a target rig before Ctrl-clicking a control"
+        controls = {bone.name for bone in _controls(rig)}
+        visible = {bone.name for bone in _visible_bones(rig)}
+        target_bone = _bone_under(
+            window,
+            mouse_x,
+            mouse_y,
+            armature=rig,
+            bone_names=controls & visible,
+        )
+        if target_bone is None:
+            return f"{source_bone}: Ctrl-click a visible rig control"
+        if not link(owner, source_bone, "BONE", rig.name, target_bone):
+            return f"{source_bone}: this control is already linked to another capture bone"
+        owner.mapping_pending = ""
+        refresh_colours(owner)
+        _clear_hover()
+        return f"{source_bone} -> {rig.name}: {target_bone}"
+
+    source_bone = _bone_under(window, mouse_x, mouse_y)
+    if source_bone is None:
+        if owner.mapping_pending:
+            return f"{owner.mapping_pending}: Ctrl-click a visible rig control"
+        return "No visible capture bone under the cursor"
+    owner.mapping_pending = source_bone
+    _clear_hover()
+    refresh_colours(owner)
+    return f"{source_bone}: Ctrl-click a visible rig control"
+
+
 class AIMATION_OT_map_bones(bpy.types.Operator):
     """Modal picking of the capture bones to map (S4)."""
 
     bl_idname = "aimation.map_bones"
     bl_label = "Map Bones"
     bl_description = (
-        "Click capture bones in the viewer and pick their rig controls; "
+        "Click a capture bone, then Ctrl-click its rig control; "
         "Esc or right-click finishes"
     )
     bl_options = {"REGISTER"}
@@ -501,19 +648,16 @@ class AIMATION_OT_map_bones(bpy.types.Operator):
             props.report(scene, f"Mapping finished ({len(scene.mapping_items)} linked)")
             return {"FINISHED"}
         if event.type == "LEFTMOUSE" and event.value == "PRESS":
-            bone = _bone_under(context.window, event.mouse_x, event.mouse_y)
-            if bone is None:
-                scene.mapping_pending = ""
-                refresh_colours(scene)
-                props.report(scene, "No capture bone under the cursor")
-                return {"RUNNING_MODAL"}
-            scene.mapping_pending = bone
-            # The popup owns the pointer from here, so a label frozen under it
-            # would name a bone nobody is hovering any more.
-            _clear_hover()
-            refresh_colours(scene)
-            props.report(scene, f"{bone}: pick its control")
-            bpy.ops.aimation.pick_target("INVOKE_DEFAULT")
+            props.report(
+                scene,
+                _mapping_click(
+                    scene,
+                    context.window,
+                    event.mouse_x,
+                    event.mouse_y,
+                    event.ctrl,
+                ),
+            )
             return {"RUNNING_MODAL"}
         if event.type == "MOUSEMOVE":
             # A draw handler cannot ask Blender where the pointer is, so the
@@ -553,15 +697,24 @@ class AIMATION_OT_finish_mapping(bpy.types.Operator):
 # --------------------------------------------------------------------------- #
 
 
-def _bone_under(window, mouse_x: float, mouse_y: float, armature=None) -> str | None:
+def _bone_under(
+    window, mouse_x: float, mouse_y: float, armature=None, bone_names=None
+) -> str | None:
     """The bone closest to the click ray, in armature space.
 
     ``armature`` defaults to the capture, because arming a bone must only ever
-    name the skeleton being mapped; the hover overlay passes the target rig too,
-    since its controls are drawn in the same viewport.
+    name the skeleton being mapped; Ctrl-click passes the target rig and its
+    allowed control-bone names. Hidden bones are never clickable.
     """
     armature = preview.source_armature() if armature is None else armature
     if armature is None:
+        return None
+    view_layer = getattr(window, "view_layer", None)
+    if (
+        view_layer is not None
+        and hasattr(armature, "visible_get")
+        and not armature.visible_get(view_layer=view_layer)
+    ):
         return None
     ray = _ray(window, mouse_x, mouse_y)
     if ray is None:
@@ -572,7 +725,8 @@ def _bone_under(window, mouse_x: float, mouse_y: float, armature=None) -> str | 
     local_direction = inverse.to_3x3() @ direction
     segments = [
         (bone.name, tuple(bone.head_local), tuple(bone.tail_local))
-        for bone in armature.data.bones
+        for bone in _visible_bones(armature)
+        if bone_names is None or bone.name in bone_names
     ]
     return _pick(segments, tuple(local_origin), tuple(local_direction))
 
@@ -828,6 +982,149 @@ def _items(self, context):
     ]
 
 
+def _edit_items(self, _context):
+    """Serve the frozen list editor choices without re-resolving Blender context."""
+    if not _EDIT_CHOICES:
+        return [(_EDIT_NONE, "No choices available", "")]
+    return [
+        (identifier, label, "")
+        for identifier, (label, _target) in _EDIT_CHOICES.items()
+    ]
+
+
+class AIMATION_OT_edit_mapping(bpy.types.Operator):
+    """Edit a mapping name from its table field, or add a mapping row (S7)."""
+
+    bl_idname = "aimation.edit_mapping"
+    bl_label = "Choose Mapping Value"
+    bl_description = "Choose a rig control or capture bone for this mapping row"
+    bl_property = "choice"
+    bl_options = {"REGISTER", "UNDO", "INTERNAL"}
+
+    index: bpy.props.IntProperty(default=-1)  # type: ignore[valid-type]
+    field: bpy.props.EnumProperty(  # type: ignore[valid-type]
+        items=(
+            ("ADD", "Add", "Choose an unmapped capture bone"),
+            ("TARGET", "Rig control", "Choose the target control"),
+            ("SOURCE", "Capture bone", "Choose the source capture bone"),
+        ),
+        default="ADD",
+    )
+    source_key: bpy.props.StringProperty()  # type: ignore[valid-type]
+    choice: bpy.props.EnumProperty(  # type: ignore[valid-type]
+        name="Mapping",
+        description="Choose the mapping value",
+        items=lambda self, context: _edit_items(self, context),
+    )
+
+    def invoke(self, context, _event):
+        scene = props.tool_scene(context)
+        if scene is None:
+            self.report({"WARNING"}, "This viewer window is not bound to a working scene")
+            return {"CANCELLED"}
+        if scene.mapping_active:
+            props.report(scene, "Finish mapping before editing table rows")
+            self.report({"WARNING"}, "Finish mapping before editing table rows")
+            return {"CANCELLED"}
+        if self.field != "ADD":
+            if self.index < 0 or self.index >= len(scene.mapping_items):
+                self.report({"WARNING"}, "That mapping row is no longer available")
+                return {"CANCELLED"}
+            self.source_key = scene.mapping_items[self.index].name
+        else:
+            self.source_key = ""
+        choices = edit_choices(scene, self.field, self.index)
+        _EDIT_CHOICES.clear()
+        _EDIT_CHOICES.update(
+            (identifier, (label, target))
+            for identifier, label, target in choices
+        )
+        if not _EDIT_CHOICES:
+            message = (
+                "Every capture bone already has a mapping"
+                if self.field == "ADD"
+                else "No choices are available for this mapping field"
+            )
+            props.report(scene, message)
+            self.report({"WARNING"}, message)
+            return {"CANCELLED"}
+        context.window_manager.invoke_search_popup(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        scene = props.tool_scene(context)
+        if scene is None:
+            self.report({"WARNING"}, "This viewer window is not bound to a working scene")
+            return {"CANCELLED"}
+        if scene.mapping_active:
+            props.report(scene, "Finish mapping before editing table rows")
+            self.report({"WARNING"}, "Finish mapping before editing table rows")
+            return {"CANCELLED"}
+        entry = _EDIT_CHOICES.get(self.choice)
+        if entry is None:
+            message = "That mapping choice is no longer available; try again"
+            props.report(scene, message)
+            self.report({"WARNING"}, message)
+            return {"CANCELLED"}
+        label, target = entry
+        if self.field != "ADD" and (
+            self.index < 0
+            or self.index >= len(scene.mapping_items)
+            or scene.mapping_items[self.index].name != self.source_key
+        ):
+            message = "That mapping row changed; choose its value again"
+            props.report(scene, message)
+            self.report({"WARNING"}, message)
+            return {"CANCELLED"}
+        if not apply_edit(scene, self.field, self.index, target):
+            message = (
+                "That capture bone already has a mapping"
+                if self.field == "SOURCE"
+                else "That mapping choice is no longer available; try again"
+            )
+            props.report(scene, message)
+            self.report({"WARNING"}, message)
+            return {"CANCELLED"}
+        if self.field == "ADD":
+            props.report(scene, f"{target[1]} added; choose its rig control")
+        elif self.field == "SOURCE":
+            props.report(scene, f"Source bone set to {target[1]}")
+        else:
+            item = scene.mapping_items[self.index]
+            props.report(scene, f"{item.name} -> {label}")
+        return {"FINISHED"}
+
+    def cancel(self, context):
+        _EDIT_CHOICES.clear()
+
+
+class AIMATION_OT_remove_mapping(bpy.types.Operator):
+    """Remove the selected mapping row (S7)."""
+
+    bl_idname = "aimation.remove_mapping"
+    bl_label = "Remove Mapping"
+    bl_description = "Remove the selected rig-control mapping"
+    bl_options = {"REGISTER", "UNDO", "INTERNAL"}
+
+    index: bpy.props.IntProperty(default=-1)  # type: ignore[valid-type]
+
+    def execute(self, context):
+        scene = props.tool_scene(context)
+        if scene is None:
+            self.report({"WARNING"}, "This viewer window is not bound to a working scene")
+            return {"CANCELLED"}
+        if scene.mapping_active:
+            props.report(scene, "Finish mapping before removing table rows")
+            self.report({"WARNING"}, "Finish mapping before removing table rows")
+            return {"CANCELLED"}
+        if not remove_at(scene, self.index):
+            props.report(scene, "Select a mapping row to remove")
+            self.report({"WARNING"}, "Select a mapping row to remove")
+            return {"CANCELLED"}
+        props.report(scene, "Mapping row removed")
+        return {"FINISHED"}
+
+
 # --------------------------------------------------------------------------- #
 # Registration
 # --------------------------------------------------------------------------- #
@@ -835,6 +1132,8 @@ def _items(self, context):
 _OPERATORS = (
     AIMATION_OT_map_bones,
     AIMATION_OT_pick_target,
+    AIMATION_OT_edit_mapping,
+    AIMATION_OT_remove_mapping,
     AIMATION_OT_finish_mapping,
 )
 

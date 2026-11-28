@@ -298,7 +298,7 @@ def register() -> None:
     scene.mapping_active = bpy.props.BoolProperty(default=False)  # type: ignore[attr-defined]
     scene.mapping_pending = bpy.props.StringProperty(  # type: ignore[attr-defined]
         default="",
-        description="The capture bone picked, waiting for its rig control",
+        description="The capture bone picked, waiting for Ctrl-click on a rig control",
     )
     scene.capture_index = bpy.props.IntProperty(  # type: ignore[attr-defined]
         default=-1, update=_on_capture_index
