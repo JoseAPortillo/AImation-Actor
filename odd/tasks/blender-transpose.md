@@ -185,7 +185,7 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
 | -- | ---- | ----- | ------ | ------ |
 | T1 | S1, S2, S9 | inline | done | `f840ac3` (PR #9) — Add-on package: extension manifest, preferences, capture listing, preview scene, import/refresh into it, panel + UIList. RED/GREEN: pure `captures`/`clock` tests; `headless_smoke.py` checks the preview scene owns the only armature, the working scene owns none, and a missing folder/capture fails named. |
 | T2 | S1, S9 | inline | done | `964f8ea` + `3973574` + `2a719b7` (PR #9) — Viewer controls moved into the tool panel, the viewer window's own timeline plays/scrubs the capture, `Import Capture` single-file, capture-list `Remove`. Also `dccef35` (viewer animates, panel reachable from it) and `da89a8b` (legacy importer + `automatic_bone_orientation`). The timer clock, play button, frame slider and maximize toggle were removed by user decision (L14). RED/GREEN: `clock.frame_at` tests (advance, truncate, wrap, non-zero range start, no rate, empty and single-frame ranges); smoke checks the frame range/rate binding, the working scene restored to 24 fps / 1-250 / frame 7 after an import, and that removing a row never schedules a load of the row the clamp lands on. The window itself is a manual check. |
-| T3 | S4, S7 | inline | in progress | `a87a8a1` (PR #9), `00bea55`, `b044320`, `16a0333`, `94119fa` — Existing click-to-map surface, rig-in-viewer, picker and hover fixes; prior interactive popup/hover defects are now resolved (L26-L31). **Expanded by L32:** direct source-click then Ctrl-click target selection; editable target/source/mode columns; Add/Remove mapping rows. Route remains inline: one behavior sharing the existing mapping model, modal and UIList, with no Writer trigger. RED/GREEN and current checks will be recorded here when the expanded S4/S7 acceptance is implemented. |
+| T3 | S4, S7 | inline | in progress | `a87a8a1` (PR #9), `00bea55`, `b044320`, `16a0333`, `94119fa` — Existing click-to-map surface, rig-in-viewer, picker and hover fixes; prior interactive popup/hover defects are now resolved (L26-L31). **Expanded by L32:** direct source-click then Ctrl-click target selection; editable target/source/mode columns; Add/Remove mapping rows. Route remains inline: one behavior sharing the existing mapping model, modal and UIList, with no Writer trigger. Built in `18fa2c8` (L32): smoke 165 -> 182 checks green, full pytest exit 0, `ruff check .` clean, installed-GUI probe green; assess `medium` / `under_budget`. Pending: the animator's interactive confirmation after a Blender restart. |
 | T4 | S5, S6 | inline | done | `513ab00` — see L23. Transpose bake: `retarget.py` (pure: rest offset `O`, `T = S·O`, `S = T·O⁻¹`, per-link modes, `keyed_frames`), `tests/test_blender_addon_retarget.py` (21 cases green), `transpose.py` (`problem`, `keyed_frames`, `bake`, `AIMATION_OT_transpose`), `MappingItem.mode` + `scene.mapping_index`, `mapping.link` mode preset with `_carries_ik`, `resolves` made public, `AIMATION_UL_links` + the Transpose box. Route evidence: one understood unit, no Writer trigger reason; the math was settled by six throwaway bpy probes recorded in L22. RED/GREEN: smoke 103 -> 143 checks, mutation-tested (6 of 9 caught, the 3 that survived and why in L23), full pytest 526 green, `ruff check .` clean. Pending: the animator's interactive retest after the install sync. Follow-up `8e8e593` (L24): the independent verifier's blocker — a failed bake left the half-built action behind — plus axis-angle restore; smoke 143 -> 149 checks, retarget cases 21 -> 23. |
 | T5 | S8 | inline | pending | Return bake onto the production skeleton + export. |
 
@@ -1211,28 +1211,59 @@ L32 (2026-11-28, user request verbatim:
   to preserve S7. The two requests share the existing `MappingItem`, `link`,
   modal and `AIMATION_UL_links` behavior, so they are one integrated unit with
   no Writer trigger.
-
-L32 (2026-11-28, user request verbatim:
-  *"vamos a hacer unos cambios para que el addon sea lo mas sencillo de usar
-  para el animador/usuario, ahora mismo es poco claro y tedioso.
-  Vamos a hacer las dos siguientes funcionalidades:
-  1. para el retarget, cuando seleccionamos un hueso del esqueleto importando
-  con la captura con el ratón, inmediatamente despues podremos seleccionar con
-  ctrl+click un control al que hacer el retarget.
-  2. en el listado del addon, debemos tener, columna con nombre del control del
-  rig, seguido columna con nombre del bone del esqueleto importado, otra columna
-  como esta ahora, con, translate, rotation o full.
-  El usuario debe poder cambiar el nombre del control y el nombre del bone al
-  que esta haciendo el retarget, haciendo click sobre el nombre debe aparecer
-  un listado de los controles del rig o de los bones del esqueleto importado,
-  según corresponda.
-  En el listado del addon con esta información nombres de controles y nombres
-  de huesos, debe poderse borrar lineas o añadirlas para darle al usuario mas
-  control a la hora de hacer el retarget."*) —
-  **S4/S7 expanded; T3 remains in progress, route inline.** The normal click on a
-  source followed by Ctrl-click on a rig control replaces the popup as the
-  direct mapping gesture; searchable selectors remain for editing either name
-  in the list and for Add. Empty targets remain available in the target selector
-  to preserve S7. The two requests share the existing `MappingItem`, `link`,
-  modal and `AIMATION_UL_links` behavior, so they are one integrated unit with
-  no Writer trigger.
+  (a) **One gesture, one state.** `_mapping_click(owner, window, x, y, ctrl)` now
+  owns both steps: a normal click arms the capture bone under the pointer, and a
+  Ctrl-click resolves the visible non-deform control under the pointer into a
+  link. The modal stays a thin event router that hands every `LEFTMOUSE` press to
+  it, so the two paths cannot drift apart. `link()` gained an optional `item=`
+  parameter so editing a row rewrites that row instead of appending a duplicate,
+  and a freshly created row selects itself (`mapping_index`), which is what makes
+  Remove act on what the animator just made.
+  (b) **The table edits in place.** `AIMATION_OT_edit_mapping` serves one frozen
+  `_EDIT_CHOICES` snapshot through `_edit_items` for three fields - `TARGET`,
+  `SOURCE` and `ADD` - so the searchable popup that used to be the mapping
+  gesture now only corrects a name or fills a new row. `AIMATION_OT_remove_mapping`
+  deletes the selected row; both refuse while `scene.mapping_active`. Labels fall
+  back to `(empty)`, `(missing)` and `Choose ...` so a half-built row never reads
+  as a working one.
+  (c) **Measured layout fact worth keeping.** An operator drawn from a `UILayout`
+  inherits that layout's operator context, and a selector opened from the sidebar
+  needs one that reaches the window: the row selectors now set
+  `INVOKE_REGION_WIN` and Remove sets `EXEC_REGION_WIN` explicitly, pinned by the
+  smoke. Three readable columns also do not fit the default sidebar, so the
+  Transpose box sets `ui_units_x = 16` with `0.32` / `0.58` column splits; a GUI
+  probe against the installed module rendered all three headers and both
+  `+` / `X` buttons legibly.
+  (d) **Incomplete rows do not abort the bake.** `mapping.unresolved()` counts
+  rows with no target, `transpose._links` skips them, and the bake proceeds on
+  the valid links while `transpose.problem()`'s existing zero-valid-link refusal
+  stands. This replaced an earlier draft that blocked Transpose for any draft row.
+  (e) **RED then GREEN, observed.** The new smoke checks failed on the unfixed
+  code before their fixes: a created row left `mapping_index` at `-1`, and the
+  row selectors drew with the caller's default operator context instead of the
+  explicit one. Both are green now.
+  (f) **Evidence:** Blender smoke **165 -> 182 checks green**, `ruff check .`
+  clean, `git diff --check` clean, full pytest **exit 0**. One full run failed only
+  `tests/test_ai_hmr2_adapter.py::test_a_timed_out_worker_is_terminated_not_orphaned`;
+  that test passed isolated and the suite then passed, the same load-sensitive
+  family recorded in L21, L24, L27 and L28.
+  (g) **A GUI probe drove the real installed module**: one `_mapping_click` with
+  `ctrl=False` armed `CaptureFoot`, the next with `ctrl=True` reported
+  `CaptureFoot -> Control Rig: Foot_CTRL`, the stored row read
+  `('Control Rig', 'Foot_CTRL', 'POSITION')`, and the panel screenshot showed the
+  three columns plus the Add and Remove buttons. The search popup itself stays a
+  manual check for the reason L18 recorded: a dynamic enum is never evaluated
+  under `--background`.
+  (h) **Risk: none.** The unit reworks transient mapping state and its panel
+  controls; it changes no stored file format, no export path and no contract
+  another consumer reads, and 182 smoke checks pin both the gesture and the
+  table.
+  (i) **Landed as `18fa2c8`** (6 files, 822 insertions, 107 deletions). Native
+  assess over `fc6581b..18fa2c8` returned `risk: medium`, `changed_paths: 6`,
+  `changed_lines: 929`, `review_due: false`, `review_due_reason: under_budget`, so
+  that boundary stays open with this commit pending in it and no review was
+  started.
+  Remaining unchanged: T3 stays `in progress` until the animator restarts Blender
+  after the install sync and confirms the two gestures and the row editing
+  interactively; that retest also carries the pending confirmations for L20's
+  popup, L21's rig in the viewer and the Transpose button itself.
