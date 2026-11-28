@@ -347,6 +347,13 @@ def edit_choices(owner, field: str, index: int = -1) -> list:
             for identifier, label, target in _targets(owner)
             if target[0] != "UNLINK"
         ]
+    if field == "MODE":
+        if index < 0 or index >= len(owner.mapping_items):
+            return []
+        return [
+            (f"MODE:{identifier}", label, ("MODE", identifier, ""))
+            for identifier, label, _description in retarget.MODES
+        ]
     return []
 
 
@@ -367,6 +374,10 @@ def apply_edit(owner, field: str, index: int, target: tuple) -> bool:
         return False
     item = owner.mapping_items[index]
     owner.mapping_index = index
+    if field == "MODE":
+        _kind, identifier, _unused = target
+        item.mode = identifier
+        return True
     if field == "SOURCE":
         _kind, source_bone, _target_bone = target
         return link(
@@ -993,11 +1004,11 @@ def _edit_items(self, _context):
 
 
 class AIMATION_OT_edit_mapping(bpy.types.Operator):
-    """Edit a mapping name from its table field, or add a mapping row (S7)."""
+    """Edit a mapping name or mode from its table field, or add a row (S7)."""
 
     bl_idname = "aimation.edit_mapping"
     bl_label = "Choose Mapping Value"
-    bl_description = "Choose a rig control or capture bone for this mapping row"
+    bl_description = "Choose a rig control, capture bone or mode for this mapping row"
     bl_property = "choice"
     bl_options = {"REGISTER", "UNDO", "INTERNAL"}
 
@@ -1007,6 +1018,7 @@ class AIMATION_OT_edit_mapping(bpy.types.Operator):
             ("ADD", "Add", "Choose an unmapped capture bone"),
             ("TARGET", "Rig control", "Choose the target control"),
             ("SOURCE", "Capture bone", "Choose the source capture bone"),
+            ("MODE", "Mode", "Choose what this link drives"),
         ),
         default="ADD",
     )
@@ -1089,6 +1101,9 @@ class AIMATION_OT_edit_mapping(bpy.types.Operator):
             props.report(scene, f"{target[1]} added; choose its rig control")
         elif self.field == "SOURCE":
             props.report(scene, f"Source bone set to {target[1]}")
+        elif self.field == "MODE":
+            item = scene.mapping_items[self.index]
+            props.report(scene, f"{item.name} now drives {label}")
         else:
             item = scene.mapping_items[self.index]
             props.report(scene, f"{item.name} -> {label}")

@@ -863,6 +863,33 @@ def main() -> None:
         and scene.mapping_items[draft_index].object == ctrl.name,
         f"updated={target_empty}",
     )
+    mode_choices = (
+        edit_choices(scene, "MODE", draft_index)
+        if added and callable(edit_choices)
+        else []
+    )
+    mode_values = {choice for _identifier, _label, choice in mode_choices}
+    check(
+        "the mode column selector offers every link mode",
+        len(mode_values) == 3 and ("MODE", "FULL", "") in mode_values,
+        str(mode_values),
+    )
+    mode_set = (
+        apply_edit(scene, "MODE", draft_index, ("MODE", "FULL", ""))
+        if added and callable(apply_edit)
+        else False
+    )
+    check(
+        "mode editing changes what the row drives",
+        mode_set and scene.mapping_items[draft_index].mode == "FULL",
+        f"set={mode_set} mode={scene.mapping_items[draft_index].mode}",
+    )
+    check(
+        "mode editing refuses a value outside its own choice list",
+        added
+        and callable(apply_edit)
+        and not apply_edit(scene, "MODE", draft_index, ("MODE", "SIDEWAYS", "")),
+    )
 
     class LinkRowLayout:
         def __init__(self):
@@ -907,14 +934,17 @@ def main() -> None:
     ]
     check(
         "mapping rows draw target, source, then mode",
-        len(controls) == 2
+        len(controls) == 3
         and controls[0][1] == f"{ctrl.name} (empty)"
         and controls[0][2] == "TARGET"
         and controls[0][3] == "INVOKE_REGION_WIN"
         and controls[1][1] == renamed_source
         and controls[1][2] == "SOURCE"
         and controls[1][3] == "INVOKE_REGION_WIN"
-        and props_drawn == ["mode"],
+        and controls[2][1] == "Full"
+        and controls[2][2] == "MODE"
+        and controls[2][3] == "INVOKE_REGION_WIN"
+        and props_drawn == [],
         f"controls={controls} props={props_drawn}",
     )
     removed = (

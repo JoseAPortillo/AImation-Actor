@@ -185,7 +185,7 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
 | -- | ---- | ----- | ------ | ------ |
 | T1 | S1, S2, S9 | inline | done | `f840ac3` (PR #9) — Add-on package: extension manifest, preferences, capture listing, preview scene, import/refresh into it, panel + UIList. RED/GREEN: pure `captures`/`clock` tests; `headless_smoke.py` checks the preview scene owns the only armature, the working scene owns none, and a missing folder/capture fails named. |
 | T2 | S1, S9 | inline | done | `964f8ea` + `3973574` + `2a719b7` (PR #9) — Viewer controls moved into the tool panel, the viewer window's own timeline plays/scrubs the capture, `Import Capture` single-file, capture-list `Remove`. Also `dccef35` (viewer animates, panel reachable from it) and `da89a8b` (legacy importer + `automatic_bone_orientation`). The timer clock, play button, frame slider and maximize toggle were removed by user decision (L14). RED/GREEN: `clock.frame_at` tests (advance, truncate, wrap, non-zero range start, no rate, empty and single-frame ranges); smoke checks the frame range/rate binding, the working scene restored to 24 fps / 1-250 / frame 7 after an import, and that removing a row never schedules a load of the row the clamp lands on. The window itself is a manual check. |
-| T3 | S4, S7 | inline | in progress | `a87a8a1` (PR #9), `00bea55`, `b044320`, `16a0333`, `94119fa` — Existing click-to-map surface, rig-in-viewer, picker and hover fixes; prior interactive popup/hover defects are now resolved (L26-L31). **Expanded by L32:** direct source-click then Ctrl-click target selection; editable target/source/mode columns; Add/Remove mapping rows. Route remains inline: one behavior sharing the existing mapping model, modal and UIList, with no Writer trigger. Built in `18fa2c8` (L32): smoke 165 -> 182 checks green, full pytest exit 0, `ruff check .` clean, installed-GUI probe green; assess `medium` / `under_budget`. Pending: the animator's interactive confirmation after a Blender restart. |
+| T3 | S4, S7 | inline | in progress | `a87a8a1` (PR #9), `00bea55`, `b044320`, `16a0333`, `94119fa` — Existing click-to-map surface, rig-in-viewer, picker and hover fixes; prior interactive popup/hover defects are now resolved (L26-L31). **Expanded by L32:** direct source-click then Ctrl-click target selection; editable target/source/mode columns; Add/Remove mapping rows. Route remains inline: one behavior sharing the existing mapping model, modal and UIList, with no Writer trigger. Built in `18fa2c8` (L32): smoke 165 -> 182 checks green, full pytest exit 0, `ruff check .` clean, installed-GUI probe green; assess `medium` / `under_budget`. **Rebuilt by L33:** the sidebar panel was broken by `ui_units_x`; the table is now sized for the real 280 px region, the mode is a click cell, the list grows with its rows, and `tests/test_blender_addon_layout.py` bans forced item widths — smoke 182 -> 185, pytest and ruff green. Pending: the animator's interactive confirmation after a Blender restart. |
 | T4 | S5, S6 | inline | done | `513ab00` — see L23. Transpose bake: `retarget.py` (pure: rest offset `O`, `T = S·O`, `S = T·O⁻¹`, per-link modes, `keyed_frames`), `tests/test_blender_addon_retarget.py` (21 cases green), `transpose.py` (`problem`, `keyed_frames`, `bake`, `AIMATION_OT_transpose`), `MappingItem.mode` + `scene.mapping_index`, `mapping.link` mode preset with `_carries_ik`, `resolves` made public, `AIMATION_UL_links` + the Transpose box. Route evidence: one understood unit, no Writer trigger reason; the math was settled by six throwaway bpy probes recorded in L22. RED/GREEN: smoke 103 -> 143 checks, mutation-tested (6 of 9 caught, the 3 that survived and why in L23), full pytest 526 green, `ruff check .` clean. Pending: the animator's interactive retest after the install sync. Follow-up `8e8e593` (L24): the independent verifier's blocker — a failed bake left the half-built action behind — plus axis-angle restore; smoke 143 -> 149 checks, retarget cases 21 -> 23. |
 | T5 | S8 | inline | pending | Return bake onto the production skeleton + export. |
 
@@ -1233,7 +1233,10 @@ L32 (2026-11-28, user request verbatim:
   smoke. Three readable columns also do not fit the default sidebar, so the
   Transpose box sets `ui_units_x = 16` with `0.32` / `0.58` column splits; a GUI
   probe against the installed module rendered all three headers and both
-  `+` / `X` buttons legibly.
+  `+` / `X` buttons legibly. **Superseded by L33:** `ui_units_x` does not widen a
+  panel, it forces the width of every item in the layout and shredded the animator's
+  sidebar in the real 280 px region; the box was removed and the columns are split
+  as fractions of the width the region actually has.
   (d) **Incomplete rows do not abort the bake.** `mapping.unresolved()` counts
   rows with no target, `transpose._links` skips them, and the bake proceeds on
   the valid links while `transpose.problem()`'s existing zero-valid-link refusal
@@ -1267,3 +1270,59 @@ L32 (2026-11-28, user request verbatim:
   after the install sync and confirms the two gestures and the row editing
   interactively; that retest also carries the pending confirmations for L20's
   popup, L21's rig in the viewer and the Transpose button itself.
+
+L33 (2026-11-28, user report verbatim: *"el menú de aimation no se ve bien"*, with a
+  screenshot of the sidebar) — **the panel was broken by its own width control;
+  fixed.** Diagnosis: the animator's screenshot showed clipped labels, large empty
+  gaps, the `Rig` field reading its `Object` placeholder, the three headers cut at
+  the right edge and an empty search field at the bottom. L32 had set
+  `layout.ui_units_x = 16` (and the same on the Transpose box) to make the three
+  columns fit. `UILayout.ui_units_x` is documented as *"Fixed size along the X for
+  items in this (sub)layout"*: it does not widen a panel, it forces the width of
+  **every item the layout builds**, so in the sidebar's real width it stretched
+  items past the region, pushed the headers off the edge, and left the layout tall
+  enough to scroll. `Panel.bl_ui_units_x` would not have helped either — it only
+  sizes popup panels.
+  (a) **Reproduced in the real sidebar, not in a popup.** `bpy.ops.wm.call_panel`
+  draws a wide popup and never shows this defect, so the probe rebuilds the actual
+  sidebar: `preview.preview_scene()` + `preview_owner`, a fixture rig and capture,
+  `preview.show_target_rig`, two `mapping.link` rows,
+  `area.spaces.active.show_region_ui = True`, then `bpy.ops.screen.screenshot`.
+  Measured: `sidebar_width = 280`, `area_width = 1064`. `Region.active_panel_category`
+  is **read-only** and no operator selects a sidebar tab, so the `AImation` tab is
+  reached with a Win32 click on the tab strip — flaky, and only needed for the
+  screenshot, never for the fix.
+  (b) **The fix is a ban, not a shape.** Both `ui_units_x` lines are gone; the
+  columns are `layout.split(factor=...)` fractions of the width the region actually
+  has (`0.37` / `0.59`, the mode column sized to its longest word plus button
+  padding); headers shortened to `Control` / `Bone` / `Mode`; the table lost its
+  nested box (~12 px of padding the names needed) and reads as a plain section like
+  "Capture folder"; the link list is `rows=2, maxrows=6` so it grows with its rows
+  instead of reserving empty slots; `Add`/`Remove` moved under the list so the three
+  name/mode columns own the width. The new
+  `tests/test_blender_addon_layout.py` parses every add-on module and fails on any
+  `ui_units_x`/`ui_units_y` assignment — RED observed by re-inserting the line
+  (reported `ui.py sets [(123, 'ui_units_x')]`), then restored byte-identical.
+  (c) **The mode column is a cell like the other two.** `AIMATION_OT_edit_mapping`
+  gained `field="MODE"` (`edit_choices` returns the three modes, `apply_edit` sets
+  `item.mode`), so the cell draws a text button instead of an enum dropdown: the
+  dropdown's arrow cost ~20 px the 280 px sidebar does not have, and it truncated
+  `Rotation`. Measured with `blf.dimensions` at 11 pt: `Rotation` 45 px,
+  `Position` 44, `Full` 20, `CaptureFoot` 67, `CaptureHand` 70 — two 70 px names
+  plus a dropdown do not fit 280 px, so the mode keeps a plain word and the names
+  share the rest.
+  (d) **Popup verified in the GUI, deterministically.** `bpy.ops.aimation.edit_mapping
+  ("INVOKE_DEFAULT", field="MODE", index=0)` from a timer opened the search popup
+  with its three rows (`Rotation` highlighted, then `Position`, `Full`) and
+  `_EDIT_CHOICES` read `{'MODE:ROTATION': 'Rotation', 'MODE:POSITION': 'Position',
+  'MODE:FULL': 'Full'}` — the empty-popup defect L18 recorded does not reappear for
+  the new field.
+  (e) **Evidence:** Blender smoke **182 -> 185 checks green** (mode choices, mode
+  editing, mode editing refusal, and the row drawing three operator cells with no
+  `prop` widget), `ruff check .` clean, full pytest **exit 0**, layout guard green;
+  installed-GUI screenshots at the real 280 px show `Foot_CTRL | CaptureFoot |
+  Rotation` … `CaptureSpine | Full` with the headers on the same row and no empty
+  slots.
+  (f) **Risk: none.** The unit touches drawing and one operator's field enum; it
+  changes no stored property, no file format and no contract another consumer reads.
+  T3 stays `in progress` for the same interactive retest.

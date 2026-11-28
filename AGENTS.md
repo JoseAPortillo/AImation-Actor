@@ -351,6 +351,19 @@ are the bar for a change to be acceptable.
   `SpaceShading` / `SpaceOverlay`). In `--background` there is one window and
   `wm.window_new` fails its poll, so window behaviour is only ever a manual
   check.
+- **A panel cannot widen itself.** `UILayout.ui_units_x` reads like "make this
+  layout this wide", and its own description is *"Fixed size along the X for items
+  in this (sub)layout"*: inside a panel's `draw` it forces the width of **every
+  item** the layout builds, so a value wider than the region pushes labels past the
+  edge, leaves the panel tall enough to scroll and preserves a healthy Python test
+  run while it does it (the broken transposition sidebar, L33). `Panel.bl_ui_units_x`
+  is not the answer either — it sizes popup panels only. Column widths come from
+  `layout.split(factor=...)`, which divides the width the region actually has, and
+  `tests/test_blender_addon_layout.py` fails on any `ui_units_x`/`ui_units_y`
+  assignment without needing Blender at all. The sidebar's default width is **280
+  px** (measured in a 1200×900 window): two ~70 px names plus a mode column is the
+  whole budget, so names truncate with an ellipsis and stay readable in their own
+  selector.
 - **A panel can never host the 3D view.** Panels draw inside a region of type
   `UI`; `VIEW_3D` is an **area** type and areas own their regions, so an
   embedded viewport at any sidebar width is not a missing feature but a platform

@@ -11,17 +11,25 @@ from __future__ import annotations
 
 import bpy
 
-from . import mapping, prefs, preview, props, transpose
+from . import mapping, prefs, preview, props, retarget, transpose
 
 __all__ = ["AIMATION_PT_transpose", "AIMATION_UL_captures", "AIMATION_UL_links"]
 
 
 def _link_columns(layout):
-    """The same target/source/mode split for headers and UIList rows."""
-    split = layout.split(factor=0.32, align=True)
+    """The same target/source/mode split for headers and UIList rows.
+
+    Sized for the sidebar's default 280 px, which is what the animator sees
+    without dragging it. A long control or bone name truncates with an ellipsis;
+    the cell itself opens the selector, where every name is readable in full, and
+    widening the sidebar shows more.
+    Never widen the panel itself: ``ui_units_x`` does not enlarge a panel, it
+    forces the size of *every item* in the layout and shreds the sidebar (L33).
+    """
+    split = layout.split(factor=0.37, align=True)
     target = split.column(align=True)
     remainder = split.column(align=True)
-    split = remainder.split(factor=0.58, align=True)
+    split = remainder.split(factor=0.59, align=True)
     source = split.column(align=True)
     mode = split.column(align=True)
     return target, source, mode
@@ -50,22 +58,27 @@ class AIMATION_UL_links(bpy.types.UIList):
         target_column, source_column, mode_column = _link_columns(layout)
         target_label = _target_label(data, item)
         target_column.operator_context = "INVOKE_REGION_WIN"
-        target = target_column.operator(
-            "aimation.edit_mapping",
-            text=target_label,
-            icon="DOT" if item.kind == "EMPTY" else "BONE_DATA",
-        )
+        # No icon: at the sidebar's default width every pixel inside a column is
+        # text room, and the label already says "Choose control" or "(empty)".
+        target = target_column.operator("aimation.edit_mapping", text=target_label)
         target.index = index
         target.field = "TARGET"
         source_column.operator_context = "INVOKE_REGION_WIN"
         source = source_column.operator(
             "aimation.edit_mapping",
             text=_source_label(item),
-            icon="BONE_DATA",
         )
         source.index = index
         source.field = "SOURCE"
-        mode_column.prop(item, "mode", text="")
+        # A plain button, not an enum dropdown: the dropdown's arrow costs about
+        # 20 px the sidebar's default width does not have to spare (L33).
+        mode_column.operator_context = "INVOKE_REGION_WIN"
+        mode = mode_column.operator(
+            "aimation.edit_mapping",
+            text=_mode_label(item),
+        )
+        mode.index = index
+        mode.field = "MODE"
 
 
 def _target_label(scene, item) -> str:
@@ -95,6 +108,14 @@ def _source_label(item) -> str:
     return item.name
 
 
+def _mode_label(item) -> str:
+    """The mode's display text, so the cell reads as a word and not an identifier."""
+    for identifier, label, _description in retarget.MODES:
+        if identifier == item.mode:
+            return label
+    return item.mode
+
+
 class AIMATION_PT_transpose(bpy.types.Panel):
     bl_idname = "AIMATION_PT_transpose"
     bl_label = "Transpose"
@@ -113,9 +134,6 @@ class AIMATION_PT_transpose(bpy.types.Panel):
         scene = props.tool_scene(context)
         if scene is None:  # poll guarantees this, but a stale redraw can beat it
             return
-        # The mapping table needs room for its three editable columns at the
-        # default sidebar width; Blender still lets the animator widen it further.
-        layout.ui_units_x = 16
         preferences = prefs.preferences(context)
 
         if preferences is None:
@@ -190,7 +208,7 @@ class AIMATION_PT_transpose(bpy.types.Panel):
         else:
             controls = mapping.available(scene)
             mapping_box.label(
-                text=f"{controls} target(s) available in the mapping table",
+                text=f"{controls} targets available",
                 icon="CHECKMARK",
             )
 
@@ -202,7 +220,7 @@ class AIMATION_PT_transpose(bpy.types.Panel):
         missing = mapping.unresolved(scene)
         if missing:
             mapping_box.label(
-                text=f"{missing} link(s) are incomplete or point at missing controls",
+                text=f"{missing} row(s) incomplete",
                 icon="ERROR",
             )
 
@@ -223,14 +241,14 @@ class AIMATION_PT_transpose(bpy.types.Panel):
         else:
             mapping_box.operator("aimation.map_bones", text="Map bones", icon="BONE_DATA")
 
-        bake_box = layout.box()
-        # Three readable name/mode columns need more than the default narrow
-        # sidebar width; this sets a modest minimum without changing the window.
-        bake_box.ui_units_x = 16
+        # A plain section, like "Capture folder": a box would spend ~12 px of the
+        # sidebar's 280 on padding the names need, and every pixel inside a
+        # column is text room (L33).
+        bake_box = layout.column(align=True)
         bake_box.label(text="Transpose", icon="ARMATURE_DATA")
         header_target, header_source, header_mode = _link_columns(bake_box)
-        header_target.label(text="Rig control")
-        header_source.label(text="Capture bone")
+        header_target.label(text="Control")
+        header_source.label(text="Bone")
         header_mode.label(text="Mode")
         links_row = bake_box.row()
         links_row.enabled = not scene.mapping_active
@@ -241,30 +259,30 @@ class AIMATION_PT_transpose(bpy.types.Panel):
             "mapping_items",
             scene,
             "mapping_index",
-            rows=4,
+            rows=2,
+            maxrows=6,
         )
-        actions = links_row.column(align=True)
-        actions.enabled = not scene.mapping_active
+        # Add and Remove sit under the list instead of in a side column: the
+        # sidebar's 280 px belong to the three name/mode columns (L33).
         source = preview.source_armature()
         mapped_sources = {item.name for item in scene.mapping_items if item.name}
+        actions = bake_box.row(align=True)
+        actions.enabled = not scene.mapping_active
         add_column = actions.column(align=True)
         add_column.enabled = (
-            not scene.mapping_active
-            and source is not None
+            source is not None
             and any(bone.name not in mapped_sources for bone in source.data.bones)
         )
         add_column.operator_context = "INVOKE_REGION_WIN"
-        add = add_column.operator("aimation.edit_mapping", text="", icon="ADD")
+        add = add_column.operator("aimation.edit_mapping", text="Add", icon="ADD")
         add.field = "ADD"
         add.index = -1
         remove_column = actions.column(align=True)
-        remove_column.enabled = (
-            not scene.mapping_active
-            and bool(linked)
-            and 0 <= scene.mapping_index < linked
-        )
+        remove_column.enabled = bool(linked) and 0 <= scene.mapping_index < linked
         remove_column.operator_context = "EXEC_REGION_WIN"
-        remove = remove_column.operator("aimation.remove_mapping", text="", icon="X")
+        remove = remove_column.operator(
+            "aimation.remove_mapping", text="Remove", icon="X"
+        )
         remove.index = scene.mapping_index
         # The bake's own refusal is drawn before the button: a click that
         # explains itself only afterwards reads as a broken tool (S9).
