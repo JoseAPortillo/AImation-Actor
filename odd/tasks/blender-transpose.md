@@ -1325,4 +1325,8 @@ L33 (2026-11-28, user report verbatim: *"el menú de aimation no se ve bien"*, w
   slots.
   (f) **Risk: none.** The unit touches drawing and one operator's field enum; it
   changes no stored property, no file format and no contract another consumer reads.
+  **Landed as `6d7a7fb`** (7 files, 236 insertions, 42 deletions). Native assess
+  over `fc6581b..6d7a7fb` returned `risk: medium`, `changed_paths: 8`,
+  `changed_lines: 1158`, `review_due: false`, `review_due_reason: under_budget`, so
+  that boundary stays open with this commit pending in it and no review was started.
   T3 stays `in progress` for the same interactive retest.
