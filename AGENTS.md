@@ -131,7 +131,12 @@ splitting the read and write paths:
   but `L_Hip`'s is `[1,0,0,0]` with the add-on's flag and `[0,1,0,0]` with the
   bridge's defaults, and through `state_from_payload` the domain deltas reach
   `79.7` cm of translation and `1.13` in quaternion terms — a payload from the
-  add-on's armature would write a broken skeleton.
+  add-on's armature would write a broken skeleton. The return bake also applies
+  the rest-offset inverse while still in rig armature space, then converts back:
+  `convert⁻¹ · (T_pose · O⁻¹)`. Since it replaces the capture's Action, it
+  carries forward every old curve outside the mapped links' owned channels;
+  otherwise a rotation-only link or unmapped bone silently loses captured
+  translation/animation.
 - **Blender's exporter cannot write this tool's FBX, measured on 5.2.3.** With
   `bake_anim=False` (and `bake_anim_use_all_actions=False`) the exported file
   contains **0** `AnimationCurve` nodes — reproduced on an armature with three

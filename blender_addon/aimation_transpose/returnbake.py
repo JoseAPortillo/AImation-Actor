@@ -1,11 +1,14 @@
 """The return bake: the rig's edited animation, back on the production skeleton (S8).
 
-The same link table runs backwards — that is the whole formula::
+The same link table runs backwards — first undo the rest offset in the rig's
+armature space, then convert the result back to the capture's space::
 
-    S_pose = T_pose · O⁻¹
+    S_pose = convert⁻¹ · (T_pose · O⁻¹)
 
-where the forward bake wrote ``T_pose = (convert · S_pose) · O``. So a control
-the animator refined hands its motion back to the capture bone it was mapped to,
+where the forward bake wrote ``T_pose = (convert · S_pose) · O``. ``O`` is
+expressed in rig armature space, so converting ``T_pose`` before removing ``O``
+is not equivalent when the armatures have different transforms. A control the
+animator refined hands its motion back to the capture bone it was mapped to,
 expressed in that bone's own rest frame, and the application gets the refined
 animation in the space it authored.
 
@@ -16,6 +19,10 @@ receives the action.
 
 Two consequences, both measured on Blender 5.2.3:
 
+* The new Action retains the capture's previous curves for every channel the
+  mapped links do not own. A rotation-only link cannot return rig-side
+  translation, and an unmapped bone has no rig control; neither should silently
+  erase the capture's original animation when the Action is replaced.
 * The result stays **stepped** (``CONSTANT``). What leaves this tool is a set of
   golden poses, not a curve: the application's writer emits ``KeyAttrFlags``
   24836 and its reader takes the keyed frames as the poses. A smooth
@@ -166,6 +173,49 @@ def _links(owner, source, rig) -> list:
 # --------------------------------------------------------------------------- #
 
 
+def _bags(action) -> list:
+    """Every channelbag of a slotted action (5.2 has no ``action.fcurves``)."""
+    bags = []
+    for layer in action.layers:
+        for strip in layer.strips:
+            for slot in action.slots:
+                bag = strip.channelbag(slot)
+                if bag is not None:
+                    bags.append(bag)
+    return bags
+
+
+def _carry(previous, fresh, owned) -> None:
+    """Give ``fresh`` every curve of ``previous`` the links do not own (S8).
+
+    The return bake *edits* the capture's animation; it does not replace it. A
+    rotation link has no translation channel on the rig side to read, and a bone
+    with no link is not driven at all, so a bake that keys only what its links
+    own silently deletes captured data the rig never held. Measured on the real
+    capture `jace_prores_6s.fbx`: the pelvis height (up to 3.9 cm of hip travel)
+    and the root displacement went missing, and the take still played — as a
+    different performance, with the legs and the torso off by exactly the amount
+    the animator had captured.
+    """
+    bags = _bags(fresh)
+    if previous is None or not bags:
+        return
+    target = bags[0]
+    for fcurve in (curve for bag in _bags(previous) for curve in bag.fcurves):
+        if fcurve.data_path in owned:
+            continue
+        copied = target.fcurves.new(
+            fcurve.data_path,
+            index=fcurve.array_index,
+            group_name="",
+        )
+        copied.keyframe_points.add(len(fcurve.keyframe_points))
+        for source, point in zip(
+            fcurve.keyframe_points, copied.keyframe_points, strict=True
+        ):
+            point.co = (source.co[0], source.co[1])
+
+
 def _write(owner, source, rig, links, frames, before) -> object:
     """Key every owned channel at every frame the rig keys; return the action.
 
@@ -214,6 +264,15 @@ def _write(owner, source, rig, links, frames, before) -> object:
     fresh = source.animation_data.action
     if fresh is None:
         raise RuntimeError("Blender created no action for the return bake")
+    _carry(
+        previous,
+        fresh,
+        {
+            path
+            for link in links
+            for path in transpose.channel_paths(link.target, link.mode)
+        },
+    )
     fresh.name = f"{source.name} Returned"
     preview.make_stepped(fresh)
     transpose.prune(source, links, before)
@@ -225,17 +284,31 @@ def _place(link, control_matrix) -> None:
 
     The forward bake's composition, inverted::
 
-        A = T_pose · O⁻¹        # the rig pose, back in the capture's frame
+        A = T_pose · O⁻¹        # the rig pose, back in the rig's own space
         S = convert⁻¹ · A       # and back in the production skeleton's space
+
+    The order is the whole point, and it is not cosmetic. ``O`` was built in the
+    rig's armature space (``transpose.links``), so it can only be subtracted
+    there; ``convert`` carries the two armatures' relative scale (the capture is
+    imported at 0.01 and a production rig sits at 1), so it has to be applied to
+    the finished transform. Converting first and composing afterwards leaves the
+    ``O⁻¹`` term unscaled while the pose term is scaled — measured on the real
+    capture `jace_prores_6s.fbx`, that put every returned bone a whole body
+    length away from where it was captured, while rotations still came out
+    exact, which is why a rotation-only round-trip check never saw it.
 
     ``control_matrix`` is the rig control's armature-space matrix, which is the
     same space ``transpose._place`` writes into, so no world transform enters
     either direction.
     """
     placed = transpose.to_matrix(
-        retarget.restore(
-            transpose.to_rigid(link.convert_inverse @ control_matrix),
-            link.rest_offset,
+        transpose.to_rigid(
+            link.convert_inverse
+            @ transpose.to_matrix(
+                retarget.restore(
+                    transpose.to_rigid(control_matrix), link.rest_offset
+                )
+            )
         )
     )
     link.target.matrix = placed

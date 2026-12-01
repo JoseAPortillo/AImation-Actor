@@ -178,11 +178,15 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
 8. **S8 — The same table runs backwards.** The return bake writes the rig's
    edited animation back onto the production skeleton, so the application can
    import the refined sparse FBX.
-   Acceptance: `S = T_pose · O⁻¹` over the same links; the production skeleton
-   keeps its names, hierarchy, and `Main` root; export stays the app's FBX
-   writer conventions.
-   Checks: pure inverse round-trip tests; headless smoke of the baked action's
-   channel names.
+    Acceptance: `S = convert⁻¹ · (T_pose · O⁻¹)` over the same links, with the
+    inverse applied in rig space before converting back to capture space; the
+    production skeleton keeps its names, hierarchy, and `Main` root; channels
+    the links do not own remain from the capture's existing action instead of
+    silently disappearing when the action is replaced; export stays the app's
+    FBX writer conventions.
+    Checks: pure inverse round-trip tests; headless smoke of the baked action's
+    channels and values, including an unedited round trip with real root/pelvis
+    translations and an unmapped bone.
 
 9. **S9 — Honest limits.** Anything the tool cannot do must be visible, not
    silent.
@@ -1554,13 +1558,65 @@ L35 (2026-12-01, user report verbatim: *"no me permite seleecionar los controles
   stepped contract, so it is not really an option. The application's writer stays
   the only writer that satisfies the conventions — FR-RET-08's own wording — and
   the add-on must not become a second one.
-  (f) **Honest limits of what was built.** The return bake writes the mapped
-  links only: an unmapped capture bone keeps the pose it had (restored by
-  `prune`) and carries **no keys** in the new action, so a partial mapping returns
-  a partial animation — a full body mapping covers it, and this is the same rule
-  the forward bake already follows (S5/S6). It also samples only the rig's keyed
+  (f) **Honest limits of what was built.** The return bake writes rig-edited
+  values only for channels the mapped links own; unowned channels, including
+  unmapped capture bones, are carried forward from the capture's existing
+  action. A partial mapping therefore combines the rig's edited mapped channels
+  with the original capture animation elsewhere. It samples only the rig's keyed
   frames and returns them stepped, so a rig refined with smooth curves between its
   keys comes back as the poses *at* its keys: that is the tool's contract (golden
   poses, FR-EXP-02), not a loss to be fixed later. And a capture swapped under a
   live mapping keeps its links by name (S7), which is why the refusal for a bone
   the new skeleton does not carry had to be named.
+
+L37 (2026-12-01, user report verbatim: *"ok, veo el botón return, la animación
+  difiere un poco de la del rig, sobre todo en piernas y tronco"*) - **the return
+  bake now preserves the capture's original animation outside the channels
+  actually edited by mapped links, and its inverse transform is evaluated in the
+  correct space.**
+  (a) **Reproduced before fixing.** The first real-capture probe compared only
+  rotation fcurves and reported an exact round trip, so it could not detect
+  translation drift. The second probe compared every action channel and
+  armature-space bone pose on `jace_prores_6s.fbx`: the return action had 25
+  channels instead of the capture's 75; it had dropped `Main.location`,
+  `Pelvis.location`, and every channel of the unmapped bones. With a hostile rig
+  transform, every returned bone was about 15,913 cm from its captured pose.
+  The new RED smoke uses non-zero root/pelvis translations and an unmapped
+  `L_Toe`; three S8 checks failed: unowned channels were absent, action values
+  differed, and the root's captured rotation was lost. Two fixture-count checks
+  also needed to derive their expected count from the generated FBX files.
+  (b) **Two independent root causes.** The inverse was applied in the wrong
+  order: `O` is expressed in rig armature space, so the valid return is
+  `convert⁻¹ · (T_pose · O⁻¹)`, not
+  `(convert⁻¹ · T_pose) · O⁻¹`. Separately, detaching the capture's action to
+  build the return action discarded every curve whose path the links did not
+  key. A rotation-only link has no rig-side translation to read, and an unmapped
+  bone has no rig control at all; neither means that the capture's old channels
+  should be erased.
+  (c) **GREEN.** `_place` now subtracts `O` before converting into capture space.
+  `transpose.channel_paths` defines the mode-owned paths once, shared by
+  `key_channels` and the return bake; `_carry` copies every previous action curve
+  outside those paths into the new action before all keys are made `CONSTANT`.
+  The smoke checks full channel-path coverage and value equality for an unedited
+  round trip with real root/pelvis translations and an unmapped bone. Blender
+  smoke passes **214 checks** and `ruff check .` is clean. The first post-fix
+  full pytest run exited 0; a later closure run had **566 passed, 1 failed** on
+  the known load-sensitive `test_a_timed_out_worker_is_terminated_not_orphaned`,
+  which passed when rerun alone (**1 passed**). On the real capture, the probe
+  now finds 75 channels and a maximum
+  evaluated armature-space positional delta of **0.0028 cm** per bone (down from
+  approximately **15,913 cm**); rotation deltas remain 0. A remaining 0.0023
+  component difference in `Main.location` is Blender's keyed float precision.
+  Risk: none - the output-action regression is pinned by the real Blender smoke,
+  pure retarget behavior remains pinned, and the previous action is retained for
+  rollback.
+  The installed add-on was synchronized at
+  `%APPDATA%\Blender Foundation\Blender\5.2\extensions\user_default\aimation_transpose`;
+  both files match SHA-256 source-to-install (`returnbake.py`:
+  `412F79EBCBB6C4738E9CAA261E929D35E3E16EA59CBAFCC580F580F053EC7389`,
+  `transpose.py`:
+  `EAE5A76F43A6B31DBB14D3A19753E1379AF632CAE3B5F27325D2E078DA6EC583`) and no
+  installed `__pycache__` remains. The animator must restart Blender to load it.
+  (d) **Checkpoint.** This fix remains in progress under T5 because the FR-RET-08
+  file-export path is still an unresolved product decision (L36). No export route
+  was implemented or chosen.

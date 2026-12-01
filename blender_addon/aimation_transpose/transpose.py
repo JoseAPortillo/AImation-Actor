@@ -317,6 +317,25 @@ def _place(link, source_matrix) -> None:
         link.target.matrix_basis = basis
 
 
+def channel_paths(target, mode: str) -> tuple[str, ...]:
+    """The ``data_path``s ``mode`` owns on ``target`` (S6).
+
+    ``key_channels`` writes exactly these, and the return bake has to know them
+    to leave everything else alone, so the list lives here once instead of being
+    spelled out twice and drifting.
+    """
+    names = []
+    if retarget.wants_rotation(mode):
+        names.append(
+            "rotation_quaternion"
+            if target.rotation_mode == "QUATERNION"
+            else "rotation_euler"
+        )
+    if retarget.wants_position(mode):
+        names.append("location")
+    return tuple(f'pose.bones["{target.name}"].{name}' for name in names)
+
+
 def key_channels(target, mode: str, frame: int) -> None:
     """Key only the channels ``mode`` owns (S6).
 
@@ -325,15 +344,8 @@ def key_channels(target, mode: str, frame: int) -> None:
     Axis-angle has no keyable channel on this path, which is why ``problem``
     refuses it before either bake runs.
     """
-    if retarget.wants_rotation(mode):
-        channel = (
-            "rotation_quaternion"
-            if target.rotation_mode == "QUATERNION"
-            else "rotation_euler"
-        )
-        target.keyframe_insert(channel, frame=frame)
-    if retarget.wants_position(mode):
-        target.keyframe_insert("location", frame=frame)
+    for path in channel_paths(target, mode):
+        target.keyframe_insert(path.rsplit(".", 1)[1], frame=frame)
 
 
 def _bezier(action) -> None:

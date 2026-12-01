@@ -106,12 +106,17 @@ def write_capture(
     frames: tuple[int, ...],
     extra_bone: str | None = None,
     angles: tuple[float, ...] | None = None,
+    offsets: tuple[dict[str, Vector3], ...] | None = None,
 ) -> None:
     """Write one sparse capture with the application's writer.
 
     ``angles`` gives each key an X-axis spin. Without it every key is identity and
     the file cannot show a missing motion — which is exactly the blind spot that
     let the "keys but no movement" report through the first version of this smoke.
+
+    ``offsets`` gives each key a translation per joint, on top of the bind offset.
+    Without it every joint sits exactly on its rest position and the file cannot
+    show a deleted translation channel — the same blind spot, one axis over.
     """
     skeleton = _skeleton(extra_bone)
     keyframes = tuple(
@@ -119,7 +124,12 @@ def write_capture(
             frame=frame,
             pose={
                 name: JointPose(
-                    rotation=_quat_x(angles[index]) if angles is not None else Quaternion.identity()
+                    rotation=(
+                        _quat_x(angles[index]) if angles is not None else Quaternion.identity()
+                    ),
+                    translation=(
+                        Vector3() if offsets is None else offsets[index].get(name, Vector3())
+                    ),
                 )
                 for name in skeleton.names()
             },
@@ -183,6 +193,21 @@ def sample(channels: dict, frame: int) -> tuple:
     return tuple(round(channels[index].evaluate(frame), 4) for index in sorted(channels))
 
 
+def paths_in(action) -> list[str]:
+    """Every ``data_path`` an action animates, once each, in file order."""
+    paths: list[str] = []
+    for layer in action.layers:
+        for strip in layer.strips:
+            for slot in action.slots:
+                bag = strip.channelbag(slot)
+                if bag is None:
+                    continue
+                for fcurve in bag.fcurves:
+                    if fcurve.data_path not in paths:
+                        paths.append(fcurve.data_path)
+    return paths
+
+
 def interpolations(action) -> set[str]:
     found = set()
     for layer in action.layers:
@@ -226,6 +251,19 @@ def same_rotation(left: dict, right: dict, frame: int) -> bool:
 def main() -> None:
     folder = Path(tempfile.mkdtemp(prefix="aimation-smoke-"))
     write_capture(folder / "b_take.fbx", frames=(0, 10, 20), angles=(0.0, 45.0, 90.0))
+    # A capture whose root and pelvis really move. `b_take.fbx` keys every
+    # translation at zero, so it cannot show a return bake that deletes one.
+    write_capture(
+        folder / "s8_take.fbx",
+        frames=(0, 10, 20),
+        extra_bone="L_Toe",
+        angles=(0.0, 45.0, 90.0),
+        offsets=(
+            {"Main": Vector3(x=12.0, z=5.0), "Pelvis": Vector3(z=6.0)},
+            {"Main": Vector3(x=18.0, z=9.0), "Pelvis": Vector3(z=2.5)},
+            {"Main": Vector3(x=24.0, z=13.0), "Pelvis": Vector3(z=4.5)},
+        ),
+    )
     write_capture(folder / "a_take.fbx", frames=(0, 15, 30), angles=(0.0, 90.0, 180.0))
     write_capture(folder / "c_other.fbx", frames=(0, 10), extra_bone="R_Hand")
     (folder / "notes.txt").write_text("not a capture", encoding="utf-8")
@@ -248,7 +286,8 @@ def main() -> None:
     # -- S2: the list ------------------------------------------------------ #
     count = props.refresh_captures(scene, bpy.context)
     names = [item.name for item in scene.capture_items]
-    check("the list holds only .fbx captures", count == 3, f"count={count} names={names}")
+    written = len(list(folder.glob("*.fbx")))
+    check("the list holds only .fbx captures", count == written, f"count={count} names={names}")
     check("the list is sorted case-insensitively", names == sorted(names, key=str.casefold), names)
 
     # -- S2/S1: the first load --------------------------------------------- #
@@ -561,7 +600,7 @@ def main() -> None:
     count = props.refresh_captures(scene, bpy.context)
     check(
         "a refresh re-lists a removed folder file",
-        count == 3 and "a_take.fbx" in [row.name for row in scene.capture_items],
+        count == written and "a_take.fbx" in [row.name for row in scene.capture_items],
         f"count={count}",
     )
 
@@ -1876,6 +1915,19 @@ def main() -> None:
     # bake of the capture's own motion, so subtracting the very same O has to hand
     # the capture its own poses back: the forward checks prove the conjugation
     # from one side of the formula, these from the other.
+    #
+    # The fixture has to translate to prove it. A rotation-only link has no
+    # translation channel to read on the rig side and `L_Toe` is linked to
+    # nothing at all, so a return bake that keys only what the links own hands
+    # the animator back a take with its root displacement, its hip height and
+    # one bone's animation deleted — and `b_take.fbx`, whose every translation is
+    # zero, would pass that bake without a word.
+    ok, message = preview.load_capture(scene, "s8_take.fbx", str(folder))
+    check("the round trip loads a capture whose joints actually translate", ok, message)
+    source = preview.source_armature()
+    original = source.animation_data.action
+    own = {path: channel_values(original, path) for path in paths_in(original)}
+
     scene.mapping_items.clear()
     scene.target_rig = twin
     check(
@@ -1976,11 +2028,40 @@ def main() -> None:
             and all(same_rotation(back, captured[bone], frame) for frame in (0, 10, 20)),
             f"{sample(back, 10) if back else None} vs {sample(captured[bone], 10)}",
         )
+
+    # A rotation link cannot carry a translation and an unlinked bone is not
+    # driven at all, so the return bake has to keep the capture's own curves for
+    # everything the links do not own. Dropping them is silent: the action still
+    # plays, it just plays a different take.
+    returned_paths = set(paths_in(returned)) if returned is not None else set()
+    missing = sorted(set(own) - returned_paths)
     check(
-        "a root link returns position and never rotation",
+        "the return bake gives the capture back every channel the links do not own",
+        not missing,
+        ", ".join(missing),
+    )
+    drifted = {}
+    for path, curves in own.items():
+        back = channel_values(returned, path) if returned is not None else {}
+        for frame in (0, 10, 20):
+            before = sample(curves, frame)
+            after = sample(back, frame) if back else ()
+            if len(before) != len(after) or any(
+                abs(a - b) > 1e-3 for a, b in zip(before, after, strict=True)
+            ):
+                drifted[path] = f"frame {frame}: {before} returned as {after}"
+                break
+    check(
+        "an unedited round trip hands the capture its own animation back, value for value",
+        not drifted,
+        str(drifted),
+    )
+    check(
+        "a root link returns position and leaves the capture's own rotation alone",
         returned is not None
         and bool(channel_values(returned, 'pose.bones["Main"].location'))
-        and not channel_values(returned, 'pose.bones["Main"].rotation_quaternion'),
+        and bool(channel_values(returned, 'pose.bones["Main"].rotation_quaternion'))
+        and not channel_values(returned, 'pose.bones["Main"].rotation_euler'),
     )
     check(
         "the return bake leaves the production skeleton's names and hierarchy intact",
