@@ -760,6 +760,81 @@ def main() -> None:
     if direct_link is not None:
         mapping.unlink(scene, "L_Ankle")
 
+    # L35: the pick runs for real here. The fixture above stubs ``_bone_under``,
+    # so the geometric chain (ray -> inverse world transform -> threshold ->
+    # nearest segment) was never exercised, and the panel answered *every*
+    # failure with one sentence: a hidden control, a pointer outside the
+    # viewport, a pointer nowhere near a control, and a deform bone under the
+    # pointer all read "Ctrl-click a visible rig control". A report from that
+    # screen cannot be acted on, which is exactly what happened.
+    original_ray = mapping._ray
+    original_matrix = rig.matrix_world.copy()
+    rig.matrix_world = mathutils.Matrix.Translation((0.0, 0.0, 3.0))
+    pick_window = types.SimpleNamespace(view_layer=bpy.context.view_layer)
+    scene.target_rig = rig
+
+    def aimed_along(local_point):
+        """A ray crossing the rig from the side, through one point in its space.
+
+        Deliberately not along the bones: ``hand_ik`` and ``hand`` share a line
+        in this fixture, so an axial ray ties at distance zero and the winner is
+        whatever order the armature yields. A perpendicular ray makes "nearest"
+        mean something.
+        """
+        world = mathutils.Vector(local_point) + mathutils.Vector((0.0, 0.0, 3.0))
+        anchor = world - mathutils.Vector((5.0, 0.0, 0.0))
+        direction = mathutils.Vector((1.0, 0.0, 0.0))
+
+        def ray(_window, _mouse_x, _mouse_y):
+            return anchor, direction, None
+
+        return ray
+
+    try:
+        # ``hand_ik`` spans local (0,0,0)..(0,10,0) and the rig sits 3 m up, so
+        # (0, 5) in the rig's space is that bone's middle.
+        mapping._ray = aimed_along((0.0, 5.0, 0.0))
+        scene.mapping_pending = "L_Ankle"
+        hit_message = mapping._mapping_click(scene, pick_window, 0, 0, True)
+        picked = props.link_of(scene, "L_Ankle")
+        # The row is removed below, which invalidates this struct: read what the
+        # check needs while the link still exists.
+        picked_target = None if picked is None else picked.target_bone
+        hit_rows = [
+            (item.name, item.kind, item.object, item.target_bone)
+            for item in scene.mapping_items
+        ]
+        if picked is not None:
+            mapping.unlink(scene, "L_Ankle")
+
+        mapping._ray = aimed_along((0.0, 5.0, 2.0))
+        scene.mapping_pending = "L_Ankle"
+        far_message = mapping._mapping_click(scene, pick_window, 0, 0, True)
+
+        mapping._ray = aimed_along((0.0, 15.0, 0.0))
+        scene.mapping_pending = "L_Ankle"
+        deform_message = mapping._mapping_click(scene, pick_window, 0, 0, True)
+    finally:
+        mapping._ray = original_ray
+        rig.matrix_world = original_matrix
+        scene.mapping_pending = ""
+        scene.target_rig = rig
+    check(
+        "a Ctrl-click resolves the control through the real pick",
+        picked_target == "hand_ik",
+        f"rows={hit_rows} message={hit_message!r}",
+    )
+    check(
+        "a Ctrl-click miss reports the nearest control and the radius",
+        "hand_ik" in far_message and "cm" in far_message,
+        far_message,
+    )
+    check(
+        "a Ctrl-click on a deform bone is named as such, not as a miss",
+        "deform" in deform_message,
+        deform_message,
+    )
+
     # S7: table fields expose target/source selectors, preserve one row per
     # source, and support adding and removing rows without bypassing link().
     if props.link_of(scene, "L_Ankle") is None:

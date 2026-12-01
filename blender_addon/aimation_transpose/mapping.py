@@ -30,6 +30,8 @@ Everything here is ``bpy`` shell. The ray mathematics is pure and lives in
 # either way. Without the future import the annotation is evaluated in the class
 # body, where ``_items`` resolves at call time like any module function.
 
+import math
+
 import blf
 import bpy
 from bpy_extras import view3d_utils
@@ -595,17 +597,16 @@ def _mapping_click(owner, window, mouse_x: float, mouse_y: float, ctrl: bool) ->
         rig = getattr(owner, "target_rig", None)
         if rig is None or rig.type != "ARMATURE":
             return "Pick a target rig before Ctrl-clicking a control"
-        controls = {bone.name for bone in _controls(rig)}
-        visible = {bone.name for bone in _visible_bones(rig)}
+        candidates = _clickable_controls(rig)
         target_bone = _bone_under(
             window,
             mouse_x,
             mouse_y,
             armature=rig,
-            bone_names=controls & visible,
+            bone_names=candidates,
         )
         if target_bone is None:
-            return f"{source_bone}: Ctrl-click a visible rig control"
+            return f"{source_bone}: {_miss_reason(rig, window, mouse_x, mouse_y, candidates)}"
         if not link(owner, source_bone, "BONE", rig.name, target_bone):
             return f"{source_bone}: this control is already linked to another capture bone"
         owner.mapping_pending = ""
@@ -615,8 +616,13 @@ def _mapping_click(owner, window, mouse_x: float, mouse_y: float, ctrl: bool) ->
 
     source_bone = _bone_under(window, mouse_x, mouse_y)
     if source_bone is None:
-        if owner.mapping_pending:
-            return f"{owner.mapping_pending}: Ctrl-click a visible rig control"
+        # A miss here is *not* a failed link, and saying so with the link
+        # instruction is what made an earlier report impossible to act on: the
+        # animator could not tell a modifier that never arrived from a control
+        # that was not under the pointer (L35).
+        pending = owner.mapping_pending
+        if pending:
+            return f"No capture bone under the pointer (armed: {pending})"
         return "No visible capture bone under the cursor"
     owner.mapping_pending = source_bone
     _clear_hover()
@@ -748,20 +754,85 @@ def _bone_under(
     return _pick(segments, tuple(local_origin), tuple(local_direction))
 
 
+def _clickable_controls(rig) -> set[str]:
+    """The rig controls a Ctrl-click can land on: non-deform and visible (S4).
+
+    The two filters are deliberately separate from the pick: a control that the
+    animator cannot see is not a control they can click, and *why* the set came
+    back empty is the difference between a hidden skeleton and a stray pointer.
+    """
+    controls = {bone.name for bone in _controls(rig)}
+    visible = {bone.name for bone in _visible_bones(rig)}
+    return controls & visible
+
+
+def _miss_reason(rig, window, mouse_x, mouse_y, candidates) -> str:
+    """Why no control was picked, in words the animator can act on (S9).
+
+    Three unrelated causes end in the same ``None``: no control is visible at
+    all, the pointer is outside the 3D view, or the pointer is simply not near a
+    control — and a fourth case is the one that used to be invisible, a *deform*
+    bone under the pointer, which is drawn but is never linkable. They need four
+    different fixes, so they never share one message: a single sentence for all
+    of them is what left an earlier report undiagnosable (L35).
+
+    Everything is measured in the rig's own space, exactly as ``_bone_under``
+    picks, so the distance this reports is the one the pick compared against its
+    radius. Never raises: it runs on the failure path of a modal.
+    """
+    if not candidates:
+        total = len(_controls(rig))
+        return f"no control of {rig.name} is visible (all {total} are hidden)"
+    ray = _ray(window, mouse_x, mouse_y)
+    if ray is None:
+        return "the pointer is not over a 3D view of this window"
+    under = _bone_under(window, mouse_x, mouse_y, armature=rig)
+    if under is not None and under not in candidates:
+        return f"{under} is a deform bone: Ctrl-click needs a rig control"
+    inverse = rig.matrix_world.inverted()
+    origin = tuple(inverse @ ray[0])
+    direction = tuple(inverse.to_3x3() @ ray[1])
+    segments = [
+        (bone.name, tuple(bone.head_local), tuple(bone.tail_local))
+        for bone in _visible_bones(rig)
+        if bone.name in candidates
+    ]
+    hit = picking.nearest_segment(origin, direction, segments)
+    if hit is None or not math.isfinite(hit[1]):
+        return "no control under the pointer"
+    radius = _pick_threshold(segments)
+    return (
+        f"no control under the pointer"
+        f" (nearest is {hit[0]} at {hit[1] * 100.0:.0f} cm, radius {radius * 100.0:.0f} cm)"
+    )
+
+
 def _pick(segments, origin, direction) -> str | None:
+    """The closest segment name, or ``None`` when the ray misses everything."""
     hit = _pick_hit(segments, origin, direction)
     return None if hit is None else hit[0]
 
 
-def _pick_hit(segments, origin, direction):
-    """The closest segment name and ray distance, inside the skeleton's radius."""
+def _pick_threshold(segments) -> float:
+    """The click radius for one skeleton: a share of its own extent (S4).
+
+    Scaled per skeleton rather than fixed in metres, so the same gesture works
+    on a 1.8 m capture and on a rig authored in centimetres.
+    """
     points = [Vector(head) for _name, head, _tail in segments]
     points.extend(Vector(tail) for _name, _head, tail in segments)
     if not points:
-        return None
+        return 0.0
     center = sum(points, Vector()) / len(points)
     extent = max((point - center).length for point in points) * 2.0
-    threshold = max(extent, _MIN_PICK_EXTENT) * _PICK_SHARE
+    return max(extent, _MIN_PICK_EXTENT) * _PICK_SHARE
+
+
+def _pick_hit(segments, origin, direction):
+    """The closest segment name and ray distance, inside the skeleton's radius."""
+    threshold = _pick_threshold(segments)
+    if threshold <= 0.0:
+        return None
     return picking.pick_bone(origin, direction, segments, max_distance=threshold)
 
 

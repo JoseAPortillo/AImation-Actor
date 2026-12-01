@@ -100,7 +100,11 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
     own scene; a
     rig whose bones are all deform is refused by name instead of showing an empty
     popup (user decision, L26); capture and rig hover labels name only visible
-    bones (user requests, L27-L30).
+    bones (user requests, L27-L30); a Ctrl-click that produces no link names
+    *why* — no visible control (with how many are hidden), the pointer outside
+    the 3D view, a deform bone under the pointer, or the nearest control and its
+    distance in cm against the pick radius — because one sentence for every
+    cause made the animator's own report undiagnosable (L35).
     Checks: headless smoke of the activation refusals, forced REST, colour
     transitions, direct source-click then Ctrl-click target mapping, mode
     presets, link persistence across a capture reload, unlink, and the modal's
@@ -184,7 +188,10 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
    silent.
    Acceptance: an unmapped bone, a missing capture, a failed import, an empty
    frame range, or a bake over zero links reports a named reason in the panel
-   and never leaves a half-built state.
+   and never leaves a half-built state. A Ctrl-click that links nothing is a
+   named limit too: its four causes are reported separately, and when the cause
+   is aim it names the nearest control, its distance, and the radius the pick
+   used (L35).
    Checks: pure guard tests; headless smoke of the empty-folder path.
 
 ## Tasks
@@ -196,7 +203,8 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
 | T3 | S4, S7 | inline | in progress | `a87a8a1` (PR #9), `00bea55`, `b044320`, `16a0333`, `94119fa` — Existing click-to-map surface, rig-in-viewer, picker and hover fixes; prior interactive popup/hover defects are now resolved (L26-L31). **Expanded by L32:** direct source-click then Ctrl-click target selection; editable target/source/mode columns; Add/Remove mapping rows. Route remains inline: one behavior sharing the existing mapping model, modal and UIList, with no Writer trigger. Built in `18fa2c8` (L32): smoke 165 -> 182 checks green, full pytest exit 0, `ruff check .` clean, installed-GUI probe green; assess `medium` / `under_budget`. **Rebuilt by L33:** the sidebar panel was broken by `ui_units_x`; the table is now sized for the real 280 px region, the mode is a click cell, the list grows with its rows, and `tests/test_blender_addon_layout.py` bans forced item widths — smoke 182 -> 185, pytest and ruff green; the animator confirmed the panel in the real sidebar (L33 g). Pending: the animator's interactive confirmation of the mapping gestures, the three table cells and `Add`/`Remove`. |
 | T4 | S5, S6 | inline | done | `513ab00` — see L23. Transpose bake: `retarget.py` (pure: rest offset `O`, `T = S·O`, `S = T·O⁻¹`, per-link modes, `keyed_frames`), `tests/test_blender_addon_retarget.py` (21 cases green), `transpose.py` (`problem`, `keyed_frames`, `bake`, `AIMATION_OT_transpose`), `MappingItem.mode` + `scene.mapping_index`, `mapping.link` mode preset with `_carries_ik`, `resolves` made public, `AIMATION_UL_links` + the Transpose box. Route evidence: one understood unit, no Writer trigger reason; the math was settled by six throwaway bpy probes recorded in L22. RED/GREEN: smoke 103 -> 143 checks, mutation-tested (6 of 9 caught, the 3 that survived and why in L23), full pytest 526 green, `ruff check .` clean. Pending: the animator's interactive retest after the install sync. Follow-up `8e8e593` (L24): the independent verifier's blocker — a failed bake left the half-built action behind — plus axis-angle restore; smoke 143 -> 149 checks, retarget cases 21 -> 23. |
 | T5 | S8 | inline | pending | Return bake onto the production skeleton + export. |
-| T6 | S1 | inline | done | this work unit — **L34: the isolated viewer window removed.** `preview.py` keeps the capture scene and gains `show_capture`/`hide_capture`/`hold_target_rig`/`release_target_rig`/`tag_redraw`; `open_window`, `viewer_window`, `_shares_layout`, `_configure_viewports`, `frame_viewer`, `_frame_objects`, `_extent_points`, `AIMATION_OT_open_viewer` and the panel's viewer box are gone, as are `preview_frame`/`preview_rest`/`preview_owner`, their RNA callbacks, `props.owner_of` and the `frame_change_pre` handler; `PREVIEW_SCENE` -> `CAPTURE_SCENE`. `transpose.bake` lost its `_restore`/`rest_was` no-op (the capture is never in `REST` after `hide_capture`). Route inline: one understood change inside the existing mapping model, no Writer trigger. RED/GREEN: smoke 185 -> 184 checks; full pytest green; `ruff check .` clean. `14d7b11`; assess `medium` / `under_budget`. |
+| T6 | S1 | inline | done | this work unit - **L34: the isolated viewer window removed.** `preview.py` keeps the capture scene and gains `show_capture`/`hide_capture`/`hold_target_rig`/`release_target_rig`/`tag_redraw`; `open_window`, `viewer_window`, `_shares_layout`, `_configure_viewports`, `frame_viewer`, `_frame_objects`, `_extent_points`, `AIMATION_OT_open_viewer` and the panel's viewer box are gone, as are `preview_frame`/`preview_rest`/`preview_owner`, their RNA callbacks, `props.owner_of` and the `frame_change_pre` handler; `PREVIEW_SCENE` -> `CAPTURE_SCENE`. `transpose.bake` lost its `_restore`/`rest_was` no-op (the capture is never in `REST` after `hide_capture`). Route inline: one understood change inside the existing mapping model, no Writer trigger. RED/GREEN: smoke 185 -> 184 checks; full pytest green; `ruff check .` clean. `14d7b11`; assess `medium` / `under_budget`. |
+| T7 | S4, S9 | inline | done | this work unit - **L35: a Ctrl-click that links nothing says why.** `picking.nearest_segment` (pure, pytest-covered) answers "closest bone and how far"; `mapping._pick_threshold` became the one definition of the click radius, shared by the pick and by the message, so the number in the panel is the number the pick compared against; `_miss_reason` replaced the single sentence every failure printed with four separate causes, and the normal-click miss stopped telling the animator to Ctrl-click. Route inline: one behaviour on the existing modal, no Writer trigger. RED/GREEN: the new smoke block drives the real `_bone_under` -> `_pick` -> `picking` chain against an armature with a world transform (the old block stubbed `_bone_under`, so the geometry was never exercised); against the previous `mapping.py` both message checks fail with the exact text the animator reported. Smoke 184 -> 187 checks; full pytest green; `ruff check .` clean. |
 
 ## Log
 
@@ -1399,3 +1407,64 @@ L34 (2026-12-01, user request verbatim: *"vamos a hacer un cambio. La ventana qu
   (g) **Pending.** The animator's interactive confirmation after restarting
   Blender: map a few controls in their own viewport and confirm the capture
   disappears on finish.
+
+L35 (2026-12-01, user report verbatim: *"no me permite seleecionar los controles
+  de rig al hacer mapping, cuando seleccion el hueso del esqueleto importado y
+  pulsar control no selecciona el control del rig."*) — **a Ctrl-click that links
+  nothing now says why; the message was the defect.**
+  (a) **What the screen said.** The panel read
+  *"L_Hand: Ctrl-click a visible rig control"* and *"1820 targets available"*.
+  That first sentence was printed for **every** failure of the gesture: no
+  control visible at all, a pointer outside the 3D view, a pointer nowhere near
+  a control, and a deform bone under the pointer. It names none of the four
+  causes, so a report built on it cannot be acted on — which is exactly what
+  happened here.
+  (b) **The rig, measured.** The `1820 targets` matches `RIG-rain`
+  (`D:\RIGS\BLENDER\rain_v2.4\rain_rig.blend`) exactly: a CloudRig with **2215
+  pose bones**, 395 deform and **1820 non-deform** — the control count the panel
+  offers. With the file's saved bone-collection visibility only **24** bones are
+  effectively visible, 59 collections exist and **35 are hidden**, and all 24
+  visible bones are controls (`ROOT`, `MSTR-*`, `FK-Chest`, `IK-Pole-*`,
+  `ROLL-Foot_Control.*`, …). `IK-Hand.L` is hidden by its collections (`Layer 17`
+  and `Body: Main IK Controls` are both off); `FK-Hand.L` sits in the visible
+  `Layer 2` but its **pose bone** is hidden. Both gates are real: `_visible_bones`
+  skips `pose_bone.hide` outside Edit Mode and requires one collection with
+  `is_visible_effectively`.
+  (c) **The pick itself is sound, so it was never the suspect again.** A probe
+  aimed a perpendicular ray at every visible control's midpoint and the pick
+  resolved them (the misses it printed were *other* bones winning, never `None`
+  for the whole rig); the pick radius on this rig is **18 cm** (visible extent
+  1.83 m, `_PICK_SHARE` 0.10). Driving the real `_mapping_click(..., ctrl=True)`
+  against the RocketGirl rig created `Hips -> Rig_RocketGirl: foot_ik.L` with
+  `pending` cleared. A `None` therefore means the aimed bone is outside the
+  candidate set or the ray is somewhere else — two questions the panel could not
+  distinguish, and now can.
+  (d) **What changed.** `picking.nearest_segment` (pure, no `bpy`) returns the
+  closest bone *however far* it is; `_pick_threshold` became the single
+  definition of the radius, used by both `_pick_hit` and the new
+  `_miss_reason`; `_miss_reason` reports "no control of `<rig>` is visible (N
+  hidden by its bone collections)", "the pointer is not over a 3D view of this
+  window", "`<bone>` is a deform bone: Ctrl-click needs a rig control", or "no
+  control under the pointer (nearest is `<bone>` at N cm, radius M cm)". The
+  normal-click miss stopped answering with the link instruction and now says
+  whether a bone was even armed. All of it is measured in the rig's own space,
+  exactly as the pick does, so the cm figure is the number the pick compared.
+  (e) **Evidence.** The new smoke block drives the **real** `_bone_under` ->
+  `_pick` -> `picking` chain against the fixture armature with a world
+  translation, which the previous block never did: it stubbed `_bone_under`, so
+  the geometry was untested. RED first, against the previous `mapping.py`
+  (`git stash`): both message checks fail with
+  *"L_Ankle: Ctrl-click a visible rig control"* — the animator's own sentence,
+  for two different causes. GREEN after: link resolved through the real pick, the
+  miss named with its cm and radius, the deform bone named as such. Smoke 184 ->
+  187 checks, full `pytest` green, `ruff check .` clean. Fixture note for whoever
+  edits it: `hand_ik` and `hand` are **collinear**, so an axial ray ties at
+  distance zero and the winner is iteration order — the block aims
+  perpendicularly on purpose.
+  (f) **Open.** Which cause fired on the animator's screen is still unknown, and
+  that is now a one-line answer instead of a guess: after the install sync and a
+  Blender restart, a Ctrl-click miss prints one of the four sentences. The
+  discriminating observation is whether the hover label names the rig control
+  while the pointer is over it — it shares `_ray` with the pick but not the
+  control filter, so "hover names it, Ctrl-click does not" points at the filter
+  and "hover is empty or offset" points at the ray.

@@ -98,3 +98,20 @@ def test_ties_keep_the_first_bone() -> None:
     ]
     hit = picking.pick_bone(ORIGIN, (1.0, 0.0, 0.0), segments, max_distance=5.0)
     assert hit is not None and hit[0] == "first"
+
+
+def test_a_miss_still_names_the_nearest_bone_and_its_distance() -> None:
+    # The diagnostic half of the pick: it answers "what was the closest thing,
+    # and how far off", which is what lets the panel say *why* a Ctrl-click did
+    # nothing instead of printing one sentence for every cause (L35).
+    segments = [("hand_ik", (10.0, 2.0, 0.0), (12.0, 2.0, 0.0))]
+    hit = picking.nearest_segment(ORIGIN, (1.0, 0.0, 0.0), segments)
+    assert hit is not None and hit[0] == "hand_ik"
+    assert math.isclose(hit[1], 2.0, abs_tol=1e-6)
+
+
+def test_nearest_segment_is_unbounded_and_reports_a_point_distance() -> None:
+    segments = [("far", (100.0, 40.0, 0.0), (101.0, 40.0, 0.0))]
+    hit = picking.nearest_segment(ORIGIN, (1.0, 0.0, 0.0), segments)
+    assert hit is not None and math.isclose(hit[1], 40.0, abs_tol=1e-6)
+    assert picking.nearest_segment(ORIGIN, (1.0, 0.0, 0.0), ()) is None
