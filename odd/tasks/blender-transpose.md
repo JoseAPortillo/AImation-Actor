@@ -1461,10 +1461,33 @@ L35 (2026-12-01, user report verbatim: *"no me permite seleecionar los controles
   edits it: `hand_ik` and `hand` are **collinear**, so an axial ray ties at
   distance zero and the winner is iteration order — the block aims
   perpendicularly on purpose.
-  (f) **Open.** Which cause fired on the animator's screen is still unknown, and
-  that is now a one-line answer instead of a guess: after the install sync and a
-  Blender restart, a Ctrl-click miss prints one of the four sentences. The
-  discriminating observation is whether the hover label names the rig control
-  while the pointer is over it — it shares `_ray` with the pick but not the
-  control filter, so "hover names it, Ctrl-click does not" points at the filter
-  and "hover is empty or offset" points at the ray.
+  (f) **Closed, and the cause stays unnamed — say so.** After the install sync
+  and a Blender restart the animator reported the gesture working (*"perfecto, ya
+  funciona correctamente"*). The four-way message is a *diagnosability* fix, not
+  a pick fix, so the success is most plausibly the synced build finally being the
+  one that ran: the earlier session was still on the previous install. Nothing
+  observed here identified the original `None`, and no probe ever reproduced one
+  from a ray aimed at a visible control, so this is recorded as unexplained
+  rather than as a fix that landed.
+  (g) **What the probes ruled out, kept so nobody re-litigates it.** Proved on a
+  real screen against `RIG-rain`: the ray is exact (an aimed bone projects to a
+  pixel, `_ray` from that pixel measures **0.0000 m** to it, `_region_local`
+  matches `location_3d_to_region_2d` to the centimetre, `_bone_under` returns
+  that bone); the overlay paints (`_track_hover` → `'RIG-rain: FK-Toe.L'`,
+  `region_type='WINDOW'`, the region gate matches, `blf` draws, no exception);
+  and `_mapping_click(ctrl=True)` links against a real rig. Two things measured
+  are worth keeping: `bpy.ops.view3d.select` is **not** an oracle for this —
+  it picks by screen distance (~75 px) ignoring depth, so at `ROOT`'s own
+  projected midpoint it selected `MSTR-Foot_Parent.R`; and **12 of the 24
+  visible controls draw a widget reaching past the 18.3 cm pick radius**, because
+  the pick measures the ray against the bone's head-tail segment while an
+  animator clicks the drawn shape (`dims` are ~1 m meshes scaled per bone; the
+  object matrix is identity, so it does not change the figure). That is a real
+  remaining limitation: aim at the stub, not at the rim of a big widget. Also
+  measured: `bpy.ops.screen.screenshot` and `screen_full_area` inside a
+  `bpy.app.timers` callback hang Blender 5.2.3 headful.
+  (h) **One defect found en route and left open.** `_track_hover` computes
+  `changed = ... or region is not _HOVER["region"]`, but the stored value is
+  `region.as_pointer()` — an `int`, never the `Region` object — so `changed` is
+  always true and the modal asks for a full viewport redraw on every mousemove
+  while mapping. Harmless on a small rig, wasteful on a 2215-bone CloudRig.
