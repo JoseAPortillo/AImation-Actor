@@ -136,7 +136,13 @@ splitting the read and write paths:
   `convert⁻¹ · (T_pose · O⁻¹)`. Since it replaces the capture's Action, it
   carries forward every old curve outside the mapped links' owned channels;
   otherwise a rotation-only link or unmapped bone silently loses captured
-  translation/animation.
+  translation/animation. Its `Export FBX` operator reads the original capture
+  through the application's default-convention bridge, converts each returned
+  bone pose by its rest matrices, then calls the same `BlenderFbxAdapter.save`
+  implementation. Package the add-on with
+  `blender_addon/package_extension.py`; the staged `_shared/aimation_actor`
+  modules are byte-for-byte copies of the application's writer and bridge. Do
+  not install an unstaged extension source tree when validating export.
 - **Blender's exporter cannot write this tool's FBX, measured on 5.2.3.** With
   `bake_anim=False` (and `bake_anim_use_all_actions=False`) the exported file
   contains **0** `AnimationCurve` nodes — reproduced on an armature with three

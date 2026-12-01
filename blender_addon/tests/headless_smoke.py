@@ -19,9 +19,12 @@ own FBX writer into a temporary folder, so nothing has to be committed.
 
 from __future__ import annotations
 
+import importlib.util
 import inspect
+import json
 import math
 import re
+import subprocess
 import sys
 import tempfile
 import traceback
@@ -47,6 +50,7 @@ from aimation_transpose import (  # noqa: E402
 )
 
 from aimation_actor.adapters.io.fbx import binary, document  # noqa: E402
+from aimation_actor.adapters.io.fbx_adapter import state_from_payload  # noqa: E402
 from aimation_actor.core.models import (  # noqa: E402
     JointData,
     JointPose,
@@ -1973,6 +1977,31 @@ def main() -> None:
     mapping.link(scene, "Main", "BONE", mirror.name, "Main")
     mapping.link(scene, "Pelvis", "BONE", mirror.name, "Pelvis")
     mapping.link(scene, "L_Ankle", "BONE", mirror.name, "L_Ankle")
+    export_module = getattr(addon, "export", None)
+    check(
+        "the app-compatible sparse FBX export operator is registered",
+        registered("export_fbx"),
+    )
+    check(
+        "FBX export refuses the original capture until Return has run",
+        export_module is not None
+        and "return" in export_module.problem(scene).lower(),
+        "the export must not silently ship the unedited capture",
+    )
+    unreturned_path = folder / "must_not_export_original.fbx"
+    if export_module is None:
+        unreturned_ok, unreturned_message = False, "Export module is missing"
+    else:
+        unreturned_ok, unreturned_message = export_module.export_fbx(
+            scene, unreturned_path
+        )
+    check(
+        "a refused export writes no file before Return",
+        not unreturned_ok
+        and "return" in unreturned_message.lower()
+        and not unreturned_path.exists(),
+        unreturned_message,
+    )
     ok, message = transpose.bake(scene)
     check("the round trip starts from a fresh forward bake", ok, message)
     rig_frames = transpose.keyed_frames(mirror)
@@ -2079,6 +2108,239 @@ def main() -> None:
         "the return bake writes the armature the capture was imported into",
         preview.source_armature() is source,
     )
+    check(
+        "Return marks the current capture action as exportable",
+        returned is not None
+        and bool(returned.get("aimation_transpose_returned", False)),
+        str(None if returned is None else returned.name),
+    )
+    export_path = folder / "s8_take_refined.fbx"
+    expected_export = (
+        export_module.build_state(scene) if export_module is not None else None
+    )
+    if registered("export_fbx"):
+        export_result = bpy.ops.aimation.export_fbx(filepath=str(export_path))
+        wrote_export = "FINISHED" in export_result and export_path.is_file()
+    else:
+        export_result = {"CANCELLED"}
+        wrote_export = False
+    check(
+        "Export FBX writes the returned animation through the shared writer",
+        wrote_export,
+        str(export_result),
+    )
+    bridge_payload = folder / "s8_bridge_payload.json"
+    if wrote_export:
+        bridge_command = [
+            bpy.app.binary_path,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            str(REPO / "aimation_actor" / "adapters" / "io" / "fbx" / "blender_import.py"),
+            "--",
+            str(export_path),
+            str(bridge_payload),
+        ]
+        bridge_process = subprocess.run(
+            bridge_command,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    else:
+        bridge_process = None
+    reimported_export = (
+        state_from_payload(json.loads(bridge_payload.read_text(encoding="utf-8")))
+        if bridge_process is not None
+        and bridge_process.returncode == 0
+        and bridge_payload.is_file()
+        else None
+    )
+    check(
+        "the exported FBX re-imports through the application's Blender bridge",
+        reimported_export is not None,
+        ""
+        if bridge_process is None
+        else bridge_process.stderr[-1200:],
+    )
+    if expected_export is not None and reimported_export is not None:
+        expected_hierarchy = [
+            (joint.name, joint.parent) for joint in expected_export.skeleton.joints
+        ]
+        actual_hierarchy = [
+            (joint.name, joint.parent) for joint in reimported_export.skeleton.joints
+        ]
+        actual_joints = {
+            joint.name: joint for joint in reimported_export.skeleton.joints
+        }
+        max_rest_delta = max(
+            (
+                math.sqrt(
+                    (joint.rest_translation.x - actual_joints[joint.name].rest_translation.x)
+                    ** 2
+                    + (
+                        joint.rest_translation.y
+                        - actual_joints[joint.name].rest_translation.y
+                    )
+                    ** 2
+                    + (
+                        joint.rest_translation.z
+                        - actual_joints[joint.name].rest_translation.z
+                    )
+                    ** 2
+                )
+                for joint in expected_export.skeleton.joints
+            ),
+            default=0.0,
+        )
+        check(
+            "the exported FBX keeps names, hierarchy, rest offsets, and Main",
+            actual_hierarchy == expected_hierarchy
+            and reimported_export.skeleton.root().name == "Main"
+            and max_rest_delta <= 1e-3,
+            f"{actual_hierarchy}; max rest delta={max_rest_delta} cm",
+        )
+        expected_frames = tuple(row.frame for row in expected_export.keyframes)
+        actual_frames = tuple(row.frame for row in reimported_export.keyframes)
+        check(
+            "the exported FBX keeps the exact sparse keyframes",
+            actual_frames == expected_frames == (0, 10, 20),
+            f"{actual_frames} != {expected_frames}",
+        )
+        check(
+            "the exported FBX keeps the capture frame rate",
+            abs(expected_export.fps - reimported_export.fps) <= 1e-6,
+            f"{expected_export.fps} != {reimported_export.fps}",
+        )
+        max_translation_delta = 0.0
+        max_rotation_delta = 0.0
+        for expected_frame, actual_frame in zip(
+            expected_export.keyframes, reimported_export.keyframes, strict=True
+        ):
+            for name in expected_export.skeleton.names():
+                expected_pose = expected_frame.pose[name]
+                actual_pose = actual_frame.pose[name]
+                max_translation_delta = max(
+                    max_translation_delta,
+                    math.sqrt(
+                        (expected_pose.translation.x - actual_pose.translation.x) ** 2
+                        + (expected_pose.translation.y - actual_pose.translation.y) ** 2
+                        + (expected_pose.translation.z - actual_pose.translation.z) ** 2
+                    ),
+                )
+                expected_quaternion = (
+                    expected_pose.rotation.w,
+                    expected_pose.rotation.x,
+                    expected_pose.rotation.y,
+                    expected_pose.rotation.z,
+                )
+                actual_quaternion = (
+                    actual_pose.rotation.w,
+                    actual_pose.rotation.x,
+                    actual_pose.rotation.y,
+                    actual_pose.rotation.z,
+                )
+                direct = max(
+                    abs(left - right)
+                    for left, right in zip(
+                        expected_quaternion, actual_quaternion, strict=True
+                    )
+                )
+                flipped = max(
+                    abs(left + right)
+                    for left, right in zip(
+                        expected_quaternion, actual_quaternion, strict=True
+                    )
+                )
+                max_rotation_delta = max(
+                    max_rotation_delta, min(direct, flipped)
+                )
+        check(
+            "the bridge sees exported domain poses without convention drift",
+            max_translation_delta <= 1e-3 and max_rotation_delta <= 5e-4,
+            f"translation={max_translation_delta} cm, quaternion={max_rotation_delta}",
+        )
+    adapter_class = export_module._application_adapter().BlenderFbxAdapter
+    original_save = adapter_class.save
+    failed_export_path = folder / "writer_failure.fbx"
+
+    def failing_writer(self, state, path):
+        Path(path).write_bytes(b"partial FBX")
+        raise RuntimeError("smoke-injected writer failure")
+
+    adapter_class.save = failing_writer
+    try:
+        failed_export_ok, failed_export_message = export_module.export_fbx(
+            scene, failed_export_path
+        )
+    finally:
+        adapter_class.save = original_save
+    check(
+        "a failed export removes its partial temporary file and leaves no output",
+        not failed_export_ok
+        and failed_export_message.startswith("FBX export failed:")
+        and not failed_export_path.exists()
+        and not list(folder.glob(".writer_failure.*.fbx")),
+        failed_export_message,
+    )
+    package_script = REPO / "blender_addon" / "package_extension.py"
+    package_spec = importlib.util.spec_from_file_location(
+        "aimation_package_extension", package_script
+    )
+    check(
+        "the staged extension loads the bundled writer outside the repository",
+        package_spec is not None and package_spec.loader is not None,
+        str(package_script),
+    )
+    if package_spec is not None and package_spec.loader is not None:
+        package_extension = importlib.util.module_from_spec(package_spec)
+        package_spec.loader.exec_module(package_extension)
+        package_root = folder / "staged_package"
+        staged_extension = package_root / "aimation_transpose"
+        package_extension.stage_extension(REPO, staged_extension)
+        writer_probe = folder / "staged_writer_probe.py"
+        writer_probe.write_text(
+            """import importlib, sys
+from pathlib import Path
+package_root = Path(sys.argv[sys.argv.index("--") + 1])
+sys.path.insert(0, str(package_root))
+addon = importlib.import_module("aimation_transpose")
+shared = addon.export._application_root().resolve()
+expected = (package_root / "aimation_transpose" / "_shared").resolve()
+adapter = addon.export._application_adapter()
+if shared != expected or not Path(adapter.__file__).resolve().is_relative_to(expected):
+    raise AssertionError(f"writer loaded from {adapter.__file__}, expected {expected}")
+print("STAGED_SHARED_WRITER_OK")
+""",
+            encoding="utf-8",
+        )
+        staged_probe = subprocess.run(
+            [
+                bpy.app.binary_path,
+                "--background",
+                "--factory-startup",
+                "--python-exit-code",
+                "1",
+                "--python",
+                str(writer_probe),
+                "--",
+                str(package_root),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+            cwd=str(folder),
+        )
+        check(
+            "the packaged extension imports the byte-identical app writer",
+            staged_probe.returncode == 0
+            and "STAGED_SHARED_WRITER_OK" in staged_probe.stdout,
+            staged_probe.stderr[-1200:],
+        )
     check(
         "the returned animation is drawn in the animator's own viewport",
         source.name in scene.objects,

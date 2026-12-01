@@ -44,6 +44,8 @@ from . import mapping, preview, props, retarget, transpose
 
 __all__ = ["AIMATION_OT_return_bake", "bake", "problem"]
 
+RETURNED_ACTION_MARKER = "aimation_transpose_returned"
+
 #: One resolved link, read backwards: the capture bone to write (``target``), the
 #: rig control whose sampled world matrix feeds it (``control``), and the forward
 #: bake's own ``mode``/``rest_offset``, unchanged — only the direction of
@@ -274,6 +276,7 @@ def _write(owner, source, rig, links, frames, before) -> object:
         },
     )
     fresh.name = f"{source.name} Returned"
+    fresh[RETURNED_ACTION_MARKER] = True
     preview.make_stepped(fresh)
     transpose.prune(source, links, before)
     return fresh
