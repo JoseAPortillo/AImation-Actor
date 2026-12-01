@@ -29,10 +29,28 @@ from mathutils import Quaternion
 
 from . import mapping, preview, props, retarget
 
-__all__ = ["AIMATION_OT_transpose", "bake", "keyed_frames", "problem"]
+__all__ = [
+    "AIMATION_OT_transpose",
+    "Link",
+    "bake",
+    "depth",
+    "key_channels",
+    "keyed_frames",
+    "links",
+    "problem",
+    "prune",
+    "rollback",
+    "snapshot",
+    "to_matrix",
+    "to_rigid",
+]
 
 #: One resolved link, flattened out of the scene collection for the bake loop.
-_Link = namedtuple("_Link", "source_bone target mode convert rest_offset depth")
+#:
+#: ``restore``'s module (the return bake) resolves the same rows through
+#: :func:`links` and only reads the link backwards, so this shape is shared: it
+#: is the table S8 runs in both directions.
+Link = namedtuple("Link", "source_bone target mode convert rest_offset depth")
 
 
 def problem(owner) -> str:
@@ -126,8 +144,8 @@ def bake(owner) -> tuple[bool, str]:
     frames = keyed_frames(source)
     if not frames:
         return False, "The loaded capture has no keyframes"
-    links = _links(owner, source, rig)
-    if not links:
+    resolved = links(owner, source, rig)
+    if not resolved:
         return False, "Every link points at a missing control"
 
     if owner.mapping_active:
@@ -136,39 +154,23 @@ def bake(owner) -> tuple[bool, str]:
     # scene survived a session (or a file saved mid-session), it has to go first
     # or sampling would drag their playhead and re-evaluate their rig.
     preview.hide_capture(owner)
-    saved = _snapshot(rig)
+    saved = snapshot(rig)
     previous = rig.animation_data.action if rig.animation_data else None
     # ``hide_capture`` just ended the session and put the capture back in POSE.
     # That is the mode sampling needs: REST returns rest matrices for every bone,
     # so a capture left in bind pose would bake a frozen skeleton without saying
     # so. Nothing restores REST afterwards — outside a session bind pose does not
     # exist any more (L34).
-    fresh = None
     try:
-        fresh = _write(owner, source, rig, links, frames, saved["basis"])
+        fresh = _write(owner, source, rig, resolved, frames, saved["basis"])
     except Exception as error:  # noqa: BLE001 - any failure must roll back (S9)
-        _rollback(rig, previous, _created(rig, fresh, previous), saved)
+        rollback(rig, previous, saved)
         return False, f"Bake failed: {error}"
     return (
         True,
-        f"Transposed {len(links)} bone(s) over {len(frames)} frame(s) "
+        f"Transposed {len(resolved)} bone(s) over {len(frames)} frame(s) "
         f"into '{fresh.name}'",
     )
-
-
-def _created(rig, fresh, previous):
-    """The action a failed ``_write`` left on the rig, when it is not ``fresh``.
-
-    ``_write`` builds the action with ``keyframe_insert``, so a raise inside it
-    leaves the action attached to the rig while the caller's ``fresh`` is still
-    ``None``. Reading it back from the rig is what lets the rollback remove the
-    half-built action instead of leaving it in the file (S5, S9).
-    """
-    if fresh is not None:
-        return fresh
-    data = rig.animation_data
-    candidate = None if data is None else data.action
-    return None if candidate is previous else candidate
 
 
 # --------------------------------------------------------------------------- #
@@ -176,10 +178,16 @@ def _created(rig, fresh, previous):
 # --------------------------------------------------------------------------- #
 
 
-def _links(owner, source, rig) -> list:
-    """Resolve every BONE link against the two armatures, once per bake."""
+def links(owner, source, rig) -> list:
+    """Resolve every BONE link against the two armatures, once per bake (S8).
+
+    Both directions of the transfer read this one table: the forward bake writes
+    each link's ``target``, the return bake writes the capture bone its
+    ``source_bone`` names, and ``convert``/``rest_offset`` are the same values
+    either way — ``O`` only depends on the two rest poses.
+    """
     convert = rig.matrix_world.inverted() @ source.matrix_world
-    links = []
+    resolved = []
     for item in owner.mapping_items:
         if item.kind != "BONE" or item.object != rig.name:
             continue
@@ -187,8 +195,8 @@ def _links(owner, source, rig) -> list:
         source_bone = source.pose.bones.get(item.name)
         if target is None or source_bone is None:
             continue
-        links.append(
-            _Link(
+        resolved.append(
+            Link(
                 source_bone=source_bone.name,
                 target=target,
                 mode=item.mode,
@@ -196,23 +204,23 @@ def _links(owner, source, rig) -> list:
                 # The offset is constant for the link, so it is computed once:
                 # it only depends on the two rest poses (S5).
                 rest_offset=retarget.offset(
-                    _rigid(convert @ source_bone.bone.matrix_local),
-                    _rigid(target.bone.matrix_local),
+                    to_rigid(convert @ source_bone.bone.matrix_local),
+                    to_rigid(target.bone.matrix_local),
                 ),
-                depth=_depth(target),
+                depth=depth(target),
             )
         )
-    return links
+    return resolved
 
 
-def _depth(pose_bone) -> int:
-    """How many parents ``pose_bone`` has; the bake writes level by level."""
-    depth = 0
+def depth(pose_bone) -> int:
+    """How many parents ``pose_bone`` has; a bake writes level by level."""
+    count = 0
     parent = pose_bone.parent
     while parent is not None:
-        depth += 1
+        count += 1
         parent = parent.parent
-    return depth
+    return count
 
 
 def _pose_bone(item):
@@ -223,7 +231,7 @@ def _pose_bone(item):
     return target.pose.bones.get(item.target_bone)
 
 
-def _rigid(matrix) -> retarget.Rigid:
+def to_rigid(matrix) -> retarget.Rigid:
     """A Blender matrix as the pure module's rigid transform."""
     quaternion = matrix.to_quaternion()
     return retarget.Rigid(
@@ -232,7 +240,7 @@ def _rigid(matrix) -> retarget.Rigid:
     )
 
 
-def _matrix(transform: retarget.Rigid):
+def to_matrix(transform: retarget.Rigid):
     """A pure rigid transform as a Blender matrix."""
     w, x, y, z = transform.rotation
     matrix = Quaternion((w, x, y, z)).to_matrix().to_4x4()
@@ -275,14 +283,14 @@ def _write(owner, source, rig, links, frames, before) -> object:
             _place(link, poses[link.source_bone])
         owner.view_layers[0].update()
         for link in ordered:
-            _key(link.target, link.mode, frame)
+            key_channels(link.target, link.mode, frame)
 
     fresh = rig.animation_data.action
     if fresh is None:
         raise RuntimeError("Blender created no action for the bake")
     fresh.name = f"{rig.name} Transposed"
     _bezier(fresh)
-    _prune(rig, links, before)
+    prune(rig, links, before)
     return fresh
 
 
@@ -294,9 +302,9 @@ def _show(scene, frame: int) -> None:
 
 def _place(link, source_matrix) -> None:
     """Put one bone's world pose where the capture says it goes."""
-    placed = _matrix(
+    placed = to_matrix(
         retarget.transfer(
-            _rigid(link.convert @ source_matrix), link.rest_offset
+            to_rigid(link.convert @ source_matrix), link.rest_offset
         )
     )
     link.target.matrix = placed
@@ -309,8 +317,14 @@ def _place(link, source_matrix) -> None:
         link.target.matrix_basis = basis
 
 
-def _key(target, mode: str, frame: int) -> None:
-    """Key only the channels ``mode`` owns (S6)."""
+def key_channels(target, mode: str, frame: int) -> None:
+    """Key only the channels ``mode`` owns (S6).
+
+    Both directions of the transfer share this: a mode says which parts of a
+    transform the link carries, and that is not a property of the direction.
+    Axis-angle has no keyable channel on this path, which is why ``problem``
+    refuses it before either bake runs.
+    """
     if retarget.wants_rotation(mode):
         channel = (
             "rotation_quaternion"
@@ -344,20 +358,22 @@ def _bezier(action) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def _snapshot(rig) -> dict:
-    """The rig's pose, as it was before the bake."""
+def snapshot(rig) -> dict:
+    """The armature's pose, as it was before the bake."""
     return {
         "basis": {bone.name: bone.matrix_basis.copy() for bone in rig.pose.bones},
     }
 
 
-def _prune(rig, links, before: dict) -> None:
+def prune(rig, links, before: dict) -> None:
     """Restore every channel the bake did not own (S5, S9).
 
-    The bake *replaces* the rig's action, so an unkeyed channel would otherwise
-    freeze at whatever the last baked frame left in it. Restoring the pre-bake
-    value is what makes "unmapped controls are untouched" mean untouched at the
-    value level instead of merely "unkeyed".
+    A bake *replaces* the armature's action, so an unkeyed channel would
+    otherwise freeze at whatever the last baked frame left in it. Restoring the
+    pre-bake value is what makes "unmapped bones are untouched" mean untouched at
+    the value level instead of merely "unkeyed". Both directions of the transfer
+    call this with their own ``links``: the forward bake's ``target`` is a rig
+    control, the return bake's is a capture bone, and the rule is the same.
     """
     owned = {link.target.name: link.mode for link in links}
     for bone in rig.pose.bones:
@@ -393,16 +409,24 @@ def _restore_rotation(bone, basis) -> None:
         bone.rotation_euler = basis.to_euler(bone.rotation_mode)
 
 
-def _rollback(rig, previous, fresh, saved) -> None:
-    """Undo a failed bake completely: action, pose, and the half-built action."""
-    if rig.animation_data is not None:
-        rig.animation_data.action = previous
+def rollback(rig, previous, saved) -> None:
+    """Undo a failed bake completely: action, pose, and the half-built action.
+
+    The half-built action is read back *from the armature* rather than passed
+    in: ``_write`` builds it with ``keyframe_insert``, so a raise inside leaves it
+    attached while the caller's own variable is still unset — the one piece of
+    state a rollback misses if it only trusts its argument.
+    """
+    data = rig.animation_data
+    half_built = None if data is None else data.action
+    if data is not None:
+        data.action = previous
     for bone in rig.pose.bones:
         before = saved["basis"].get(bone.name)
         if before is not None:
             bone.matrix_basis = before
-    if fresh is not None and not fresh.users:
-        bpy.data.actions.remove(fresh)
+    if half_built is not None and half_built is not previous and not half_built.users:
+        bpy.data.actions.remove(half_built)
 
 
 # --------------------------------------------------------------------------- #

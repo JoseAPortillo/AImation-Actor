@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import bpy
 
-from . import mapping, prefs, preview, props, retarget, transpose
+from . import mapping, prefs, preview, props, retarget, returnbake, transpose
 
 __all__ = ["AIMATION_PT_transpose", "AIMATION_UL_captures", "AIMATION_UL_links"]
 
@@ -253,14 +253,25 @@ class AIMATION_PT_transpose(bpy.types.Panel):
             "aimation.remove_mapping", text="Remove", icon="X"
         )
         remove.index = scene.mapping_index
-        # The bake's own refusal is drawn before the button: a click that
-        # explains itself only afterwards reads as a broken tool (S9).
-        refusal = transpose.problem(scene)
-        if refusal:
-            bake_box.label(text=refusal, icon="ERROR")
+        # Each bake's own refusal is drawn before its button: a click that
+        # explains itself only afterwards reads as a broken tool (S9). Both rows
+        # usually share the reason ("No capture is loaded"), so the second line is
+        # only spent when it says something new — the sidebar has 280 px (L33).
+        forward_refusal = transpose.problem(scene)
+        return_refusal = returnbake.problem(scene)
+        if forward_refusal:
+            bake_box.label(text=forward_refusal, icon="ERROR")
+        if return_refusal and return_refusal != forward_refusal:
+            bake_box.label(text=return_refusal, icon="ERROR")
+        buttons = bake_box.row(align=True)
+        forward_button = buttons.row(align=True)
+        forward_button.enabled = not forward_refusal
         # No icon on purpose: icon names resolve at draw time, so a wrong one
         # fails only in front of the animator.
-        bake_box.operator("aimation.transpose", text="Transpose")
+        forward_button.operator("aimation.transpose", text="Transpose")
+        return_button = buttons.row(align=True)
+        return_button.enabled = not return_refusal
+        return_button.operator("aimation.return_bake", text="Return")
 
         message = props.status(scene)
         if message:

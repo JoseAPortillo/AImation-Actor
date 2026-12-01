@@ -202,7 +202,7 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
 | T2 | S1, S9 | inline | done | `964f8ea` + `3973574` + `2a719b7` (PR #9) — Viewer controls moved into the tool panel, the viewer window's own timeline plays/scrubs the capture, `Import Capture` single-file, capture-list `Remove`. Also `dccef35` (viewer animates, panel reachable from it) and `da89a8b` (legacy importer + `automatic_bone_orientation`). The timer clock, play button, frame slider and maximize toggle were removed by user decision (L14). RED/GREEN: `clock.frame_at` tests (advance, truncate, wrap, non-zero range start, no rate, empty and single-frame ranges); smoke checks the frame range/rate binding, the working scene restored to 24 fps / 1-250 / frame 7 after an import, and that removing a row never schedules a load of the row the clamp lands on. The window itself is a manual check. |
 | T3 | S4, S7 | inline | in progress | `a87a8a1` (PR #9), `00bea55`, `b044320`, `16a0333`, `94119fa` — Existing click-to-map surface, rig-in-viewer, picker and hover fixes; prior interactive popup/hover defects are now resolved (L26-L31). **Expanded by L32:** direct source-click then Ctrl-click target selection; editable target/source/mode columns; Add/Remove mapping rows. Route remains inline: one behavior sharing the existing mapping model, modal and UIList, with no Writer trigger. Built in `18fa2c8` (L32): smoke 165 -> 182 checks green, full pytest exit 0, `ruff check .` clean, installed-GUI probe green; assess `medium` / `under_budget`. **Rebuilt by L33:** the sidebar panel was broken by `ui_units_x`; the table is now sized for the real 280 px region, the mode is a click cell, the list grows with its rows, and `tests/test_blender_addon_layout.py` bans forced item widths — smoke 182 -> 185, pytest and ruff green; the animator confirmed the panel in the real sidebar (L33 g). Pending: the animator's interactive confirmation of the mapping gestures, the three table cells and `Add`/`Remove`. |
 | T4 | S5, S6 | inline | done | `513ab00` — see L23. Transpose bake: `retarget.py` (pure: rest offset `O`, `T = S·O`, `S = T·O⁻¹`, per-link modes, `keyed_frames`), `tests/test_blender_addon_retarget.py` (21 cases green), `transpose.py` (`problem`, `keyed_frames`, `bake`, `AIMATION_OT_transpose`), `MappingItem.mode` + `scene.mapping_index`, `mapping.link` mode preset with `_carries_ik`, `resolves` made public, `AIMATION_UL_links` + the Transpose box. Route evidence: one understood unit, no Writer trigger reason; the math was settled by six throwaway bpy probes recorded in L22. RED/GREEN: smoke 103 -> 143 checks, mutation-tested (6 of 9 caught, the 3 that survived and why in L23), full pytest 526 green, `ruff check .` clean. Pending: the animator's interactive retest after the install sync. Follow-up `8e8e593` (L24): the independent verifier's blocker — a failed bake left the half-built action behind — plus axis-angle restore; smoke 143 -> 149 checks, retarget cases 21 -> 23. |
-| T5 | S8 | inline | pending | Return bake onto the production skeleton + export. |
+| T5 | S8 | inline | in progress | this work unit - **the return bake, one half of FR-RET-08.** `blender_addon/aimation_transpose/returnbake.py`: `problem` (named reasons for S9) and `bake` computing `S = T_pose · O⁻¹` over `transpose.links`, writing the armature the capture was imported into, only at the frames the rig keys, `CONSTANT` via `preview.make_stepped`, with `transpose.rollback` on failure and `preview.show_result` so the animator sees the result in their own viewport. The forward bake's helpers became public and shared instead of duplicated (`transpose.links`/`depth`/`snapshot`/`prune`/`rollback`/`key_channels`/`to_rigid`/`to_matrix`, `preview.make_stepped`, `preview.show_result`, `Link`); `AIMATION_OT_return_bake` (`aimation.return_bake`) and a `Return` button beside `Transpose`, each disabled by its own refusal. Route inline: one understood behaviour on the existing link table, no Writer trigger. RED/GREEN: the new smoke block failed exactly on `the return bake operator is registered` before the module list and the button existed (`SMOKE FAILED (1 failure(s))`), then 187 -> 212 checks green; full pytest 567 green; `ruff check .` clean. **Still open: the export half** - both routes measured dead (L36), so writing the file needs a decision. |
 | T6 | S1 | inline | done | this work unit - **L34: the isolated viewer window removed.** `preview.py` keeps the capture scene and gains `show_capture`/`hide_capture`/`hold_target_rig`/`release_target_rig`/`tag_redraw`; `open_window`, `viewer_window`, `_shares_layout`, `_configure_viewports`, `frame_viewer`, `_frame_objects`, `_extent_points`, `AIMATION_OT_open_viewer` and the panel's viewer box are gone, as are `preview_frame`/`preview_rest`/`preview_owner`, their RNA callbacks, `props.owner_of` and the `frame_change_pre` handler; `PREVIEW_SCENE` -> `CAPTURE_SCENE`. `transpose.bake` lost its `_restore`/`rest_was` no-op (the capture is never in `REST` after `hide_capture`). Route inline: one understood change inside the existing mapping model, no Writer trigger. RED/GREEN: smoke 185 -> 184 checks; full pytest green; `ruff check .` clean. `14d7b11`; assess `medium` / `under_budget`. |
 | T7 | S4, S9 | inline | done | this work unit - **L35: a Ctrl-click that links nothing says why.** `picking.nearest_segment` (pure, pytest-covered) answers "closest bone and how far"; `mapping._pick_threshold` became the one definition of the click radius, shared by the pick and by the message, so the number in the panel is the number the pick compared against; `_miss_reason` replaced the single sentence every failure printed with four separate causes, and the normal-click miss stopped telling the animator to Ctrl-click. Route inline: one behaviour on the existing modal, no Writer trigger. RED/GREEN: the new smoke block drives the real `_bone_under` -> `_pick` -> `picking` chain against an armature with a world transform (the old block stubbed `_bone_under`, so the geometry was never exercised); against the previous `mapping.py` both message checks fail with the exact text the animator reported. Smoke 184 -> 187 checks; full pytest green; `ruff check .` clean. `5fb1140`; assess `medium` / `under_budget` over the open slice from `f0c6768`, so no review was due and none was started. |
 
@@ -1491,3 +1491,76 @@ L35 (2026-12-01, user report verbatim: *"no me permite seleecionar los controles
   `region.as_pointer()` — an `int`, never the `Region` object — so `changed` is
   always true and the modal asks for a full viewport redraw on every mousemove
   while mapping. Harmless on a small rig, wasteful on a 2215-bone CloudRig.
+
+- **L36. The return bake landed; the export half of FR-RET-08 is a decision, not
+  a task** (2026-12-01). The add-on half is built and green. The `.fbx` half
+  cannot be built on the two obvious routes, and both were measured rather than
+  assumed — so it is reported as an open decision instead of an improvised path.
+  (a) **What was built.** `blender_addon/aimation_transpose/returnbake.py`:
+  `problem(owner)` names every refusal (no scene, no capture, no rig, not an
+  armature, nothing mapped, a capture bone the skeleton does not carry, a rig
+  control the armature does not carry, axis-angle on the bone being written, a
+  rig with no keys, zero resolved links), and `bake(owner)` runs the link table
+  backwards — `S = T_pose · O⁻¹` over `transpose.links`, the same rows, the same
+  `convert` and the same constant `O` the forward bake used. It writes the
+  armature the capture was imported into, only at the frames the **rig** keys,
+  forces `CONSTANT`, restores the animator's playhead and the rig's
+  `pose_position`, rolls back action + pose + half-built action on any failure,
+  and ends by linking the baked skeleton into the animator's own viewport
+  (`preview.show_result`) so the result is not invisible. The forward bake's
+  internals became shared and public instead of copied: `transpose.links`,
+  `depth`, `snapshot`, `prune`, `rollback`, `key_channels`, `to_rigid`,
+  `to_matrix`, `Link`; `preview._make_stepped` -> `preview.make_stepped`; new
+  `preview.show_result`. New operator `aimation.return_bake` plus a `Return`
+  button beside `Transpose`, each disabled by its own refusal (the second refusal
+  line is only spent when it differs, because the sidebar has 280 px).
+  (b) **RED/GREEN.** The smoke block was written before the wiring and failed on
+  exactly one check — `the return bake operator is registered` (`SMOKE FAILED (1
+  failure(s))`) — because the module was neither in `_MODULES` nor in the panel.
+  Adding both turned it green: smoke 187 -> 212 checks, full pytest 567 green,
+  `ruff check .` clean. Note honestly that the *pure* inverse round trip needed no
+  new case: `retarget.restore` and its round-trip tests already existed (T4), so
+  what S8 adds is the matrix plumbing around them, which only Blender can prove.
+  (c) **Measured: Blender's exporter cannot keep sparse stepped keys.**
+  `bpy.ops.export_scene.fbx` with `bake_anim=False` (and
+  `bake_anim_use_all_actions=False`) writes **0** `AnimationCurve` nodes —
+  reproduced three ways: an armature with three keys, a plain object's location
+  action, and a re-export of the real capture `jace_prores_6s.fbx` (authored
+  `[6,17,31,47,59,71,78,86,100]` -> 0 curves). With baking on it writes one key
+  per frame (`234` curves, frames `0-75`, for a 9-key capture), and at its default
+  `bake_anim_simplify_factor=1.0` it invents keys: authored `[1,5,9]` came back as
+  frames `0,3,4,7,8`. `KeyAttrFlags = 24836` (CONSTANT) **does** survive, so only
+  the key *times* are destroyed — which is the whole tool.
+  (d) **Measured: the add-on's armature cannot produce a bridge payload.** The
+  same file imported with the add-on's `automatic_bone_orientation=True` and with
+  the read bridge's defaults has identical bone names and hierarchy (25 bones,
+  `Main` root) and identical `rest_q` for `Main`/`Pelvis`, but `L_Hip`'s rest
+  rotation is `[1,0,0,0]` against `[0,1,0,0]`; through `state_from_payload` the
+  domain deltas reach `worst_t = 79.7156` cm and `worst_q = 1.1349`
+  (`jace_prores_6s.fbx`). `state_from_payload` ignores `rest_q`, but `t` and `q`
+  differ, so a payload built from the add-on's armature would write a broken
+  skeleton into the application.
+  (e) **What the export needs, for whoever decides.** Three shapes remain, and
+  none of them is an implementation detail: (1) a *dedicated export bridge* the
+  add-on ships itself, emitting the application's payload format in the
+  **bridge's** convention, which means measuring and inverting the
+  `automatic_bone_orientation` difference per bone; (2) the add-on writing FBX
+  directly through the application's own pure-Python writer
+  (`adapters/io/fbx/binary.py` + `document.py`, no third-party imports, so it can
+  run inside Blender) — but only after the domain state is expressible in the
+  bridge's basis, which is the same measurement as (1); (3) the animator exports
+  the production skeleton from Blender and the application re-imports it,
+  accepting that Blender's exporter bakes — which contradicts FR-EXP-02's sparse
+  stepped contract, so it is not really an option. The application's writer stays
+  the only writer that satisfies the conventions — FR-RET-08's own wording — and
+  the add-on must not become a second one.
+  (f) **Honest limits of what was built.** The return bake writes the mapped
+  links only: an unmapped capture bone keeps the pose it had (restored by
+  `prune`) and carries **no keys** in the new action, so a partial mapping returns
+  a partial animation — a full body mapping covers it, and this is the same rule
+  the forward bake already follows (S5/S6). It also samples only the rig's keyed
+  frames and returns them stepped, so a rig refined with smooth curves between its
+  keys comes back as the poses *at* its keys: that is the tool's contract (golden
+  poses, FR-EXP-02), not a loss to be fixed later. And a capture swapped under a
+  live mapping keeps its links by name (S7), which is why the refusal for a bone
+  the new skeleton does not carry had to be named.

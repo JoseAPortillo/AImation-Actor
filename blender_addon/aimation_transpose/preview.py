@@ -31,9 +31,11 @@ __all__ = [
     "hide_capture",
     "hold_target_rig",
     "load_capture",
+    "make_stepped",
     "release_target_rig",
     "schedule_load",
     "show_capture",
+    "show_result",
     "source_armature",
     "tag_redraw",
 ]
@@ -134,6 +136,29 @@ def hide_capture(owner=None) -> None:
     scene = bpy.data.scenes.get(name) if name else owner
     if scene is not None and armature.name in scene.objects:
         scene.collection.objects.unlink(armature)
+    armature.data.pose_position = "POSE"
+    tag_redraw()
+
+
+def show_result(owner) -> None:
+    """Link the baked capture into the animator's scene, playing its animation (S8).
+
+    The return bake writes onto the production skeleton, which lives in the
+    capture's scene — a scene no window shows. Without this the animator would
+    press Return, read "baked" in the panel, and see nothing. It is deliberately
+    **not** ``show_capture``: that one puts the armature in bind pose for a
+    mapping session, and here the whole point is the pose the bake just keyed.
+    The link is recorded in ``_LINKED`` so ``hide_capture`` — which every session
+    and every capture load goes through — still owns the unlinking, and an object
+    the add-on borrowed is never left behind.
+    """
+    global _LINKED
+    armature = source_armature()
+    if armature is None:
+        return
+    if armature.name not in owner.objects:
+        owner.collection.objects.link(armature)
+    _LINKED = owner.name
     armature.data.pose_position = "POSE"
     tag_redraw()
 
@@ -249,14 +274,14 @@ def load_capture(owner, name: str, directory: str) -> tuple[bool, str]:
         source.name = props.SOURCE_NAME
 
     _mark(source)
-    _make_stepped(action)
+    make_stepped(action)
     _publish(owner, action, fps)
     owner.capture_loaded = name
     return True, f"Loaded {name} ({len(source.data.bones)} bones)"
 
 
-def _make_stepped(action) -> int:
-    """Re-assert stepped keys on the imported action, and return how many.
+def make_stepped(action) -> int:
+    """Force CONSTANT on every key of ``action``, and return how many.
 
     Blender's FBX importer never reads ``KeyAttrFlags``: its own source says
     *"Currently, linear interpolation is assumed, but FBX does store how keyframes
@@ -264,6 +289,9 @@ def _make_stepped(action) -> int:
     this application stepped (``KeyAttrFlags`` ``24836`` = CONSTANT) comes back
     looking smooth. The viewport would then show in-between poses that do not
     exist in the animator's file, which is the one thing this tool must not do.
+
+    The return bake calls this too, for the same reason in the other direction:
+    what leaves the add-on is a set of golden poses, never a curve (S8).
     """
     points = []
     for layer in action.layers:

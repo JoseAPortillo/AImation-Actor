@@ -41,6 +41,7 @@ from aimation_transpose import (  # noqa: E402
     operators,
     preview,
     props,
+    returnbake,
     transpose,
     ui,
 )
@@ -912,7 +913,7 @@ def main() -> None:
         added and incomplete == "",
         incomplete,
     )
-    baked_links = transpose._links(scene, armature, rig)
+    baked_links = transpose.links(scene, armature, rig)
     check(
         "the bake resolves complete rows and skips an incomplete draft",
         [item.source_bone for item in baked_links] == ["L_Ankle"],
@@ -1823,7 +1824,7 @@ def main() -> None:
 
     # The same promise for a failure inside the write loop itself: the action
     # exists by then, so the rollback has to find it on the rig.
-    original_key = transpose._key
+    original_key = transpose.key_channels
     calls: list[int] = []
 
     def failing_key(target, mode, frame):
@@ -1845,11 +1846,11 @@ def main() -> None:
     previous_action = mirror.animation_data.action
     basis_before = {bone.name: bone.matrix_basis.copy() for bone in mirror.pose.bones}
     actions_before = {action.name for action in bpy.data.actions}
-    transpose._key = failing_key
+    transpose.key_channels = failing_key
     try:
         ok, message = transpose.bake(scene)
     finally:
-        transpose._key = original_key
+        transpose.key_channels = original_key
     left_over = {action.name for action in bpy.data.actions} - actions_before
     check(
         "a mid-bake failure reports a named reason",
@@ -1869,6 +1870,188 @@ def main() -> None:
         ),
         str([bone.name for bone in mirror.pose.bones]),
     )
+
+    # -- S8: the return bake, from the rig back onto the production skeleton -- #
+    # The round trip is the claim. This mirror rig already carries the forward
+    # bake of the capture's own motion, so subtracting the very same O has to hand
+    # the capture its own poses back: the forward checks prove the conjugation
+    # from one side of the formula, these from the other.
+    scene.mapping_items.clear()
+    scene.target_rig = twin
+    check(
+        "the return bake refuses with nothing mapped",
+        "Map at least one" in returnbake.problem(scene),
+        returnbake.problem(scene),
+    )
+    mapping.link(scene, "ghost_bone", "BONE", twin.name, "Main")
+    check(
+        "the return bake names a capture bone the skeleton does not carry",
+        "ghost_bone is not in the loaded capture" in returnbake.problem(scene),
+        returnbake.problem(scene),
+    )
+    scene.mapping_items.clear()
+    mapping.link(scene, "Pelvis", "BONE", twin.name, "ghost_control")
+    check(
+        "the return bake names a rig control the armature does not carry",
+        f"ghost_control is not in {twin.name}" in returnbake.problem(scene),
+        returnbake.problem(scene),
+    )
+    scene.mapping_items.clear()
+    mapping.link(scene, "Pelvis", "BONE", twin.name, "Pelvis")
+    # The forward bake refuses axis-angle on the rig control it writes; this
+    # direction writes the capture's bone, so the refusal is read from there.
+    source.pose.bones["Pelvis"].rotation_mode = "AXIS_ANGLE"
+    check(
+        "the return bake refuses an axis-angle capture bone, by name",
+        "axis-angle" in returnbake.problem(scene),
+        returnbake.problem(scene),
+    )
+    source.pose.bones["Pelvis"].rotation_mode = "QUATERNION"
+    rig_animation = twin.animation_data.action
+    twin.animation_data.action = None
+    check(
+        "the return bake refuses a rig with nothing keyed to return",
+        "no animation to return" in returnbake.problem(scene),
+        returnbake.problem(scene),
+    )
+    twin.animation_data.action = rig_animation
+
+    scene.mapping_items.clear()
+    scene.target_rig = mirror
+    mapping.link(scene, "Main", "BONE", mirror.name, "Main")
+    mapping.link(scene, "Pelvis", "BONE", mirror.name, "Pelvis")
+    mapping.link(scene, "L_Ankle", "BONE", mirror.name, "L_Ankle")
+    ok, message = transpose.bake(scene)
+    check("the round trip starts from a fresh forward bake", ok, message)
+    rig_frames = transpose.keyed_frames(mirror)
+    captured = {
+        bone: channel_values(original, f'pose.bones["{bone}"].rotation_quaternion')
+        for bone in ("Pelvis", "L_Ankle")
+    }
+    production = [
+        (bone.name, None if bone.parent is None else bone.parent.name)
+        for bone in source.data.bones
+    ]
+    playhead = scene.frame_current
+    ok, message = returnbake.bake(scene)
+    check(
+        "the return bake writes the rig's animation onto the production skeleton",
+        ok,
+        message,
+    )
+    returned = source.animation_data.action if source.animation_data else None
+    check(
+        "the return bake names its action after the production skeleton",
+        returned is not None and returned.name.startswith(f"{source.name} Returned"),
+        str(None if returned is None else returned.name),
+    )
+    check(
+        "the return bake puts the animator's playhead back",
+        scene.frame_current == playhead,
+        f"{playhead} -> {scene.frame_current}",
+    )
+    check(
+        "the return bake keys only the frames the rig itself keys",
+        returned is not None
+        and rig_frames == (0, 10, 20)
+        and key_frames(returned, 'pose.bones["Pelvis"].rotation_quaternion') == {0, 10, 20},
+        f"{rig_frames} / "
+        + str(
+            None
+            if returned is None
+            else sorted(key_frames(returned, 'pose.bones["Pelvis"].rotation_quaternion'))
+        ),
+    )
+    check(
+        "every returned key is CONSTANT, so no frame is invented on the way out",
+        returned is not None and interpolations(returned) == {"CONSTANT"},
+        str(None if returned is None else sorted(interpolations(returned))),
+    )
+    for bone in ("Pelvis", "L_Ankle"):
+        path = f'pose.bones["{bone}"].rotation_quaternion'
+        back = channel_values(returned, path) if returned is not None else {}
+        check(
+            f"the round trip hands the production skeleton its own {bone} back",
+            bool(back)
+            and all(same_rotation(back, captured[bone], frame) for frame in (0, 10, 20)),
+            f"{sample(back, 10) if back else None} vs {sample(captured[bone], 10)}",
+        )
+    check(
+        "a root link returns position and never rotation",
+        returned is not None
+        and bool(channel_values(returned, 'pose.bones["Main"].location'))
+        and not channel_values(returned, 'pose.bones["Main"].rotation_quaternion'),
+    )
+    check(
+        "the return bake leaves the production skeleton's names and hierarchy intact",
+        [
+            (bone.name, None if bone.parent is None else bone.parent.name)
+            for bone in source.data.bones
+        ]
+        == production,
+    )
+    check(
+        "the production skeleton keeps its Main root",
+        "Main" in source.data.bones and source.data.bones["Main"].parent is None,
+    )
+    check(
+        "the return bake writes the armature the capture was imported into",
+        preview.source_armature() is source,
+    )
+    check(
+        "the returned animation is drawn in the animator's own viewport",
+        source.name in scene.objects,
+    )
+    preview.hide_capture(scene)
+    check(
+        "the returned skeleton leaves the viewport again on the next session",
+        source.name not in scene.objects,
+    )
+
+    # S9: the same promise the forward bake makes, for a failure inside the
+    # write loop — action, pose, and the half-built action.
+    original_channels = transpose.key_channels
+    channel_calls: list[int] = []
+
+    def failing_channels(target, mode, frame):
+        channel_calls.append(1)
+        if len(channel_calls) == 2:
+            raise RuntimeError("smoke-injected failure")
+        return original_channels(target, mode, frame)
+
+    returned_before = source.animation_data.action
+    capture_basis = {bone.name: bone.matrix_basis.copy() for bone in source.pose.bones}
+    actions_before_return = {action.name for action in bpy.data.actions}
+    transpose.key_channels = failing_channels
+    try:
+        ok, message = returnbake.bake(scene)
+    finally:
+        transpose.key_channels = original_channels
+    return_left_over = {
+        action.name for action in bpy.data.actions
+    } - actions_before_return
+    check(
+        "a failed return bake reports a named reason",
+        not ok and message.startswith("Return bake failed:"),
+        message,
+    )
+    check(
+        "a failed return bake leaves no half-built action",
+        not return_left_over,
+        str(return_left_over),
+    )
+    check(
+        "a failed return bake puts the capture's previous action back",
+        source.animation_data.action is returned_before,
+    )
+    check(
+        "a failed return bake restores every pose bone",
+        all(
+            same_basis(bone.matrix_basis, capture_basis[bone.name])
+            for bone in source.pose.bones
+        ),
+    )
+    check("the return bake operator is registered", registered("return_bake"))
 
     # -- the viewport surface the tool does write --------------------------- #
     # The tool owns no window (L34), and the crash that killed the first user

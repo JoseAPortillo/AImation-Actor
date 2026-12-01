@@ -121,9 +121,29 @@ splitting the read and write paths:
   importer's defaults: every documented round trip (FR-IMP-01/02, FR-EXP-02) was
   validated against the armature-space basis that convention produces, so
   changing the bridge means re-validating `transform.py`, not just flipping a
-  flag. **PR 4's return bake must respect this split** — the bake writes into the
-  production skeleton and exports through the application's writer, and the two
-  paths do not agree on bone axes by design.
+  flag. **The return bake lives with this split and cannot undo it.** It writes
+  into the production skeleton (`blender_addon/aimation_transpose/returnbake.py`)
+  — the armature the capture was imported into, so names, hierarchy and the
+  `Main` root survive by construction — and the two paths do not agree on bone
+  axes by design. That is why it must never hand the application a bridge
+  payload: measured on `jace_prores_6s.fbx`, the same file imported both ways has
+  identical bone names and hierarchy and identical `rest_q` for `Main`/`Pelvis`,
+  but `L_Hip`'s is `[1,0,0,0]` with the add-on's flag and `[0,1,0,0]` with the
+  bridge's defaults, and through `state_from_payload` the domain deltas reach
+  `79.7` cm of translation and `1.13` in quaternion terms — a payload from the
+  add-on's armature would write a broken skeleton.
+- **Blender's exporter cannot write this tool's FBX, measured on 5.2.3.** With
+  `bake_anim=False` (and `bake_anim_use_all_actions=False`) the exported file
+  contains **0** `AnimationCurve` nodes — reproduced on an armature with three
+  keys, on a plain object's location action, and on a re-export of the real
+  capture `jace_prores_6s.fbx` (authored `[6,17,31,47,59,71,78,86,100]` → 0
+  curves). With baking on it writes one key per frame (234 curves, frames 0-75
+  for a 9-key capture), and at its default `bake_anim_simplify_factor=1.0` it
+  invents keys (authored `[1,5,9]` → frames 0, 3, 4, 7, 8). `KeyAttrFlags =
+  24836` (CONSTANT) *does* survive, so only the key **times** are destroyed. The
+  add-on therefore ends at the baked, `CONSTANT` production skeleton; writing the
+  file is still the application's own writer's job, and the hand-off between the
+  two is an open decision (feature doc L36), not something to improvise.
 - **`bpy.ops.wmf.fbx_import` is a name without an operator** in 5.2.3
   (factory-startup): the attribute exists but resolving its RNA raises
   `KeyError: get_rna_type("WMF_OT_fbx_import") not found`. The legacy importer is
