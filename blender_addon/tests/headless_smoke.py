@@ -1,10 +1,11 @@
 """Headless smoke for the transposition add-on's ``bpy`` shell (S1, S2, S3, S9).
 
-A secondary Blender window cannot be opened in ``--background``, so the window
-itself is validated by hand. Everything else the add-on does — the preview
-scene, the import into *that* scene, the frame-range binding, the action swap on
-reload, and the honest failure paths — is real ``bpy`` behaviour and is checked
-here, the same policy the application's FBX read bridge follows.
+Everything the add-on does — the capture's own scene, the import into *that*
+scene, the frame-range binding, the action swap on reload, linking the capture
+into the animator's scene for a mapping session, and the honest failure paths —
+is real ``bpy`` behaviour and is checked here, the same policy the application's
+FBX read bridge follows. What a viewport *draws* stays a manual check, as does
+anything modal: ``--background`` has one window and cannot open a second one.
 
 Run it from the repository root::
 
@@ -159,7 +160,7 @@ def channel_values(action, data_path: str) -> dict:
     """The animated channels of one transform property, by component index.
 
     Read straight off the fcurves: ``FCurve.evaluate`` is deterministic and needs
-    no depsgraph, so it pins what the viewer will really show. The *evaluated
+    no depsgraph, so it pins what a viewport will really show. The *evaluated
     pose* of a non-active scene is not readable reliably in background mode
     (values lag or freeze depending on the window's own depsgraph), so "the
     skeleton visibly moves" stays a manual check, like the window itself.
@@ -263,18 +264,18 @@ def main() -> None:
     # -- S3: same bones swap, different bones replace ----------------------- #
     preview._deferred_load()  # what the timer would run; timers never fire headless
 
-    preview_scene = bpy.data.scenes.get(props.PREVIEW_SCENE)
-    check("the preview scene exists", preview_scene is not None)
-    in_preview = [obj for obj in preview_scene.objects if obj.type == "ARMATURE"]
-    check("exactly one armature lives in the preview scene", len(in_preview) == 1)
+    capture_scene = bpy.data.scenes.get(props.CAPTURE_SCENE)
+    check("the capture's own scene exists", capture_scene is not None)
+    in_capture_scene = [obj for obj in capture_scene.objects if obj.type == "ARMATURE"]
+    check("exactly one armature lives in the capture's scene", len(in_capture_scene) == 1)
     check(
-        "the working scene never contains the capture",
+        "the animator's scene holds no capture between sessions",
         not [obj for obj in scene.objects if obj.type == "ARMATURE"],
     )
-    if not in_preview:
+    if not in_capture_scene:
         return
 
-    source = in_preview[0]
+    source = in_capture_scene[0]
     source_pointer = source.as_pointer()
     check("the source armature is marked", bool(source.get(props.SOURCE_MARKER)))
     # The legacy importer must run with automatic bone orientation: left at its
@@ -293,12 +294,17 @@ def main() -> None:
         "the capture is imported through the legacy importer with bone orientation on",
         "automatic_bone_orientation=True" in inspect.getsource(preview._import),
     )
-    # The viewer's controls live in the panel, so they must tell the truth about
-    # whether a viewer window exists. Play/pause and the maximize toggle were
-    # removed by user decision (feature doc L14): the viewer window's own
-    # timeline already plays the capture, and the floating window is already
-    # as large as the animator wants it.
-    check("no viewer window is open headless", preview.viewer_window() is None)
+    # The tool owns no window (user decision, L34). Play/pause and the maximize
+    # toggle went first (feature doc L14); the isolated viewer itself followed
+    # because the animator's own viewport draws the capture just as well while a
+    # session runs. What must never come back is the machinery behind it, so the
+    # names and the API are both checked.
+    check(
+        "the viewer machinery is gone",
+        not hasattr(preview, "open_window")
+        and not hasattr(preview, "viewer_window")
+        and "window_new" not in inspect.getsource(preview),
+    )
 
     def registered(oper_id: str) -> bool:
         # `hasattr(bpy.ops.aimation, ...)` lies: attribute access always
@@ -315,31 +321,43 @@ def main() -> None:
         not registered("toggle_preview") and not registered("maximize_viewer"),
     )
     check(
+        "the viewer operator is gone with the window",
+        not registered("open_viewer"),
+    )
+    check(
         "mapping table edit and remove operators are registered",
         registered("edit_mapping") and registered("remove_mapping"),
     )
     check(
-        "the playback timer no longer backs the viewer",
+        "the playback timer is gone",
         not hasattr(addon, "playback") and "playback" not in sys.modules,
     )
     check("the source is shown in front", source.show_in_front is True)
     check(
-        "the viewer shows the pose, not the bind pose, by default",
-        source.data.pose_position == "POSE" and scene.preview_rest is False,
-        f"{source.data.pose_position} rest={scene.preview_rest}",
+        "the capture rests in pose, the state the bake samples",
+        source.data.pose_position == "POSE",
+        source.data.pose_position,
     )
     check(
-        "the clock took the capture's frame range",
+        "the capture's frame range is published",
         (scene.capture_first, scene.capture_last) == (0, 30),
         f"{(scene.capture_first, scene.capture_last)}",
     )
     check(
-        "the capture's frame rate reached the preview scene",
-        preview_scene.render.fps == 30,
-        str(preview_scene.render.fps),
+        "the capture's frame rate reached its own scene",
+        capture_scene.render.fps == 30,
+        str(capture_scene.render.fps),
     )
     check("the loaded capture is recorded", scene.capture_loaded == "a_take.fbx")
-    check("the clock starts on the first frame", scene.preview_frame == 0)
+    check(
+        "the capture's scene starts on its first frame",
+        capture_scene.frame_current == 0,
+        str(capture_scene.frame_current),
+    )
+    check(
+        "the tool keeps no session clock of its own",
+        not hasattr(scene, "preview_frame") and not hasattr(scene, "preview_rest"),
+    )
     check("no duplicate armature was left behind", len(armature_objects()) == 1)
     check(
         "the animator's scene is restored after the import",
@@ -358,7 +376,7 @@ def main() -> None:
 
     # -- S1: the keys must actually move the skeleton ------------------------ #
     # Every capture this smoke first wrote used identity rotations, so it could
-    # never have caught a viewer that shows a frozen pose. Read the channels the
+    # never have caught a frozen pose. Read the channels the
     # animator's file actually carries.
     action = source.animation_data.action
     channels = channel_values(action, 'pose.bones["L_Ankle"].rotation_quaternion')
@@ -384,58 +402,46 @@ def main() -> None:
     check("the last key moves further still", at_last != between, f"{at_last} vs {between}")
     found = interpolations(action)
     check(
-        "the viewer re-asserts stepped keys over the importer's LINEAR",
+        "the tool re-asserts stepped keys over the importer's LINEAR",
         found == {"CONSTANT"},
         str(found),
     )
 
-    # -- S1: the tool must survive being drawn in the viewer window ---------- #
-    viewer_context = types.SimpleNamespace(scene=preview_scene)
-    check("the preview scene records its owner", preview_scene.preview_owner == scene)
+    # -- S1: the panel drives the animator's own scene ---------------------- #
     check(
-        "the tool state resolves from the viewer window",
-        props.tool_scene(viewer_context) == scene,
-    )
-    check(
-        "the tool state resolves from the working window",
+        "the tool state resolves from the animator's window",
         props.tool_scene(types.SimpleNamespace(scene=scene)) == scene,
     )
     check(
-        "the panel is reachable from the viewer window",
-        ui.AIMATION_PT_transpose.poll(viewer_context) is True,
+        "the panel is reachable from a real scene",
+        ui.AIMATION_PT_transpose.poll(types.SimpleNamespace(scene=scene)) is True,
     )
-    # Any other scene is a working scene: it gets its own panel, not the viewer's.
+    check(
+        "a context with no scene hides the panel instead of misbehaving",
+        ui.AIMATION_PT_transpose.poll(types.SimpleNamespace(scene=None)) is False,
+    )
+    # Any scene is a working scene now: there is no separate display scene to walk back
+    # from, and a leftover owner indirection would be dead weight.
     stranger = bpy.data.scenes.new("Stranger Scene")
     check(
-        "an unrelated scene still gets its own panel",
+        "every scene drives its own tool state",
         props.tool_scene(types.SimpleNamespace(scene=stranger)) == stranger,
     )
-    # A viewer window whose owner is gone must hide the panel, not drive nothing.
-    owner_backup = preview_scene.preview_owner
-    preview_scene.preview_owner = None
     check(
-        "a viewer window with no owner hides the panel instead of misbehaving",
-        ui.AIMATION_PT_transpose.poll(viewer_context) is False,
-    )
-    preview_scene.preview_owner = owner_backup
-
-    # -- S1: bind pose is the opt-in mode, and it really freezes ------------ #
-    scene.preview_rest = True
-    check("Bind pose switches the armature to REST", source.data.pose_position == "REST")
-    scene.preview_rest = False
-    check("leaving Bind pose returns to POSE", source.data.pose_position == "POSE")
-    check(
-        "the panel's own state survives a Rest round trip",
-        scene.preview_rest is False and source.data.pose_position == "POSE",
+        "no session state is left on the scene type",
+        all(
+            bpy.types.Scene.bl_rna.properties.get(name) is None
+            for name in ("preview_frame", "preview_rest", "preview_owner")
+        ),
     )
 
     scene.capture_index = 1
     preview._deferred_load()
-    in_preview = [obj for obj in preview_scene.objects if obj.type == "ARMATURE"]
+    in_capture_scene = [obj for obj in capture_scene.objects if obj.type == "ARMATURE"]
     check("a same-skeleton capture keeps one armature", len(armature_objects()) == 1)
     check(
         "a same-skeleton capture reuses the armature",
-        bool(in_preview) and in_preview[0].as_pointer() == source_pointer,
+        bool(in_capture_scene) and in_capture_scene[0].as_pointer() == source_pointer,
     )
     check(
         "a same-skeleton capture rebinds the frame range",
@@ -446,18 +452,18 @@ def main() -> None:
 
     scene.capture_index = 2
     preview._deferred_load()
-    in_preview = [obj for obj in preview_scene.objects if obj.type == "ARMATURE"]
+    in_capture_scene = [obj for obj in capture_scene.objects if obj.type == "ARMATURE"]
     check("a different skeleton still leaves one armature", len(armature_objects()) == 1)
     check(
         "a different skeleton replaces the source",
-        bool(in_preview) and in_preview[0].as_pointer() != source_pointer,
+        bool(in_capture_scene) and in_capture_scene[0].as_pointer() != source_pointer,
     )
-    if in_preview:
-        check("the replacement carries the new bone", "R_Hand" in in_preview[0].data.bones)
+    if in_capture_scene:
+        check("the replacement carries the new bone", "R_Hand" in in_capture_scene[0].data.bones)
         check(
             "the replacement keeps the normalised name",
-            in_preview[0].name == props.SOURCE_NAME,
-            in_preview[0].name,
+            in_capture_scene[0].name == props.SOURCE_NAME,
+            in_capture_scene[0].name,
         )
 
     # -- S9: honest failures ------------------------------------------------ #
@@ -548,7 +554,7 @@ def main() -> None:
         props.selected_name(scene),
     )
     check("removing a row never schedules a load", preview._pending is None)
-    check("removing a row leaves the viewer alone", scene.capture_loaded == "c_other.fbx")
+    check("removing a row leaves the loaded capture alone", scene.capture_loaded == "c_other.fbx")
     check("removing a missing row fails", not props.remove_capture(scene, "a_take.fbx"))
     stub.capture_folder = str(folder)
     count = props.refresh_captures(scene, bpy.context)
@@ -623,22 +629,30 @@ def main() -> None:
     armature = preview.source_armature()
     check(
         "mapping forces the bind pose",
-        scene.preview_rest is True and armature.data.pose_position == "REST",
-        f"rest={scene.preview_rest} pos={armature.data.pose_position}",
+        armature.data.pose_position == "REST",
+        armature.data.pose_position,
     )
     check("mapping turns bone colours on", armature.data.show_bone_colors is True)
-    # S4: the rig joins the viewer for the session — one window shows one scene,
-    # so seeing a control next to the capture bone requires linking it there.
-    shown_rig = bpy.data.scenes[props.PREVIEW_SCENE].objects.get(rig.name)
+    # S4: the capture joins the animator's own viewport for the session — that is
+    # the whole replacement for the removed viewer window — and stays in its own scene so
+    # the bake can still sample it there.
     check(
-        "the target rig joins the viewer while mapping",
-        shown_rig is not None and rig.name in scene.objects,
-        f"preview={shown_rig is not None} working={rig.name in scene.objects}",
+        "the capture joins the animator's viewport while mapping",
+        armature.name in scene.objects,
+        str([obj.name for obj in scene.objects]),
+    )
+    check(
+        "the capture keeps its own scene for the bake",
+        bpy.data.scenes[props.CAPTURE_SCENE].objects.get(armature.name) is not None,
     )
     check(
         "the rig is shown in bind pose, not in its own animation",
         rig.data.pose_position == "REST",
         rig.data.pose_position,
+    )
+    check(
+        "the rig is never moved out of the animator's scene",
+        rig.name in scene.objects,
     )
     check(
         "the rig is not mistaken for the capture",
@@ -989,7 +1003,7 @@ def main() -> None:
     )
     hidden_bone_collection.unassign(rig.data.bones["hand"])
     rig.data.collections.remove(hidden_bone_collection)
-    # The capture and rig can sit close together in the viewer. Choosing the
+    # The capture and rig can sit close together in one viewport. Choosing the
     # first armature that falls inside the generous pick radius makes the
     # capture steal the pointer even when the ray is closer to a rig control.
     class BoneCollection(dict):
@@ -1058,9 +1072,12 @@ def main() -> None:
     source_armature = mapping.preview.source_armature
     ray = mapping._ray
     mapping.preview.source_armature = lambda: hover_source
+    # A ray carries its region too: the hover overlay paints only into the
+    # viewport the modal measured, and these stubs stand in for a pointer there.
     mapping._ray = lambda *_args: (
         mathutils.Vector((0.09, -5.0, 1.0)),
         mathutils.Vector((0.0, 1.0, 0.0)),
+        None,
     )
     try:
         rig_hover = mapping._hover_at(
@@ -1069,6 +1086,7 @@ def main() -> None:
         mapping._ray = lambda *_args: (
             mathutils.Vector((0.01, -5.0, 1.0)),
             mathutils.Vector((0.0, 1.0, 0.0)),
+            None,
         )
         capture_hover = mapping._hover_at(
             types.SimpleNamespace(target_rig=hover_rig), None, 0, 0
@@ -1091,6 +1109,7 @@ def main() -> None:
         mapping._ray = lambda *_args: (
             mathutils.Vector((0.09, -5.0, 1.0)),
             mathutils.Vector((0.0, 1.0, 0.0)),
+            None,
         )
         edit_hover = mapping._hover_at(
             types.SimpleNamespace(target_rig=hover_rig), None, 0, 0
@@ -1141,12 +1160,13 @@ def main() -> None:
         "the draw handler takes the zero arguments a draw handler sends",
         survived,
     )
-    # The handler also runs for every 3D view of every window, including the
-    # animator's own. It paints only inside the viewer window, and in
-    # ``--background`` nothing is drawn at all -- the same refusal, checked.
+    # The handler also runs for every 3D view of every window, so it paints only
+    # into the region the modal last measured the pointer in. In ``--background``
+    # no modal ever sets one, so nothing is drawn at all — the same refusal,
+    # checked.
     check(
-        "the overlay paints nothing outside the viewer window",
-        mapping._hover_region() is None,
+        "the overlay paints nothing without a measured region",
+        mapping._hover_region() is None and mapping._HOVER["region"] is None,
     )
     # Window-relative pointer coordinates are not region-relative, and the
     # projection helpers want the region's own origin. Off by the region's
@@ -1276,19 +1296,32 @@ def main() -> None:
     mapping._HOVER["point"] = mathutils.Vector((0.0, 0.0, 0.0))
     mapping.finish(scene)
     check(
-        "finishing mapping returns the viewer to the pose",
-        scene.mapping_active is False and reloaded.data.pose_position == "POSE",
+        "finishing mapping gives the viewport back",
+        scene.mapping_active is False
+        and scene.objects.get(props.SOURCE_NAME) is None,
+        str([obj.name for obj in scene.objects]),
+    )
+    check(
+        "the capture goes home to its own scene",
+        bpy.data.scenes[props.CAPTURE_SCENE].objects.get(props.SOURCE_NAME) is not None,
+    )
+    check(
+        "finishing mapping returns the capture to the pose",
+        reloaded.data.pose_position == "POSE",
+        reloaded.data.pose_position,
     )
     check(
         "finishing mapping clears the hover label",
-        mapping._HOVER["label"] == "" and mapping._HOVER["point"] is None,
+        mapping._HOVER["label"] == ""
+        and mapping._HOVER["point"] is None
+        and mapping._HOVER["region"] is None,
         mapping._HOVER["label"],
     )
     check(
-        "finishing takes the rig back out of the viewer",
-        bpy.data.scenes[props.PREVIEW_SCENE].objects.get(rig.name) is None
-        and rig.name in scene.objects,
-        f"preview={bpy.data.scenes[props.PREVIEW_SCENE].objects.get(rig.name)}",
+        "the rig never left the animator's scene",
+        rig.name in scene.objects
+        and bpy.data.scenes[props.CAPTURE_SCENE].objects.get(rig.name) is None,
+        f"capture_scene={bpy.data.scenes[props.CAPTURE_SCENE].objects.get(rig.name)}",
     )
     check(
         "the rig's own pose mode comes back with it",
@@ -1301,28 +1334,29 @@ def main() -> None:
     )
     # Headless cannot invoke a modal (the operator call is invalid without a
     # window manager), so the refusal condition is exercised directly: no
-    # window, a window on the animator's scene, and the viewer's own window.
+    # window, a window on another scene, and the animator's own window.
     check(
-        "the map modal refuses a window that is not the viewer",
-        "viewer" in (mapping._refusal(types.SimpleNamespace(scene=scene, window=None)) or ""),
+        "the map modal refuses a call with no window",
+        "viewport"
+        in (mapping._refusal(types.SimpleNamespace(scene=scene, window=None)) or ""),
     )
     check(
-        "the map modal refuses the animator's own window",
-        "viewer"
+        "the map modal refuses a window showing another scene",
+        "scene"
         in (
             mapping._refusal(
                 types.SimpleNamespace(
-                    scene=scene, window=types.SimpleNamespace(scene=scene)
+                    scene=scene, window=types.SimpleNamespace(scene=capture_scene)
                 )
             )
             or ""
-        ),
+        ).lower(),
     )
     check(
-        "the map modal accepts the viewer window",
+        "the map modal accepts the animator's own viewport",
         mapping._refusal(
             types.SimpleNamespace(
-                scene=preview_scene, window=types.SimpleNamespace(scene=preview_scene)
+                scene=scene, window=types.SimpleNamespace(scene=scene)
             )
         )
         is None,
@@ -1376,8 +1410,8 @@ def main() -> None:
 
     # S9: every reason the bake cannot run is named before the button is pressed.
     check(
-        "the bake refuses a window with no working scene",
-        "working scene" in transpose.problem(None),
+        "the bake refuses a context with no scene, by name",
+        "scene" in transpose.problem(None).lower(),
         transpose.problem(None),
     )
     kept_rig = scene.target_rig
@@ -1494,7 +1528,10 @@ def main() -> None:
     # the animator's work away.
     twin.pose.bones["Main"].keyframe_insert("location", frame=5)
     previous = twin.animation_data.action
-    scene.preview_frame = 7
+    # A capture left in bind pose — exactly what a mapping session does — must
+    # still bake the animation, and must come back in the mode it was in.
+    source.data.pose_position = "REST"
+    pose_before_bake = source.data.pose_position
     ok, message = transpose.bake(scene)
     check("the bake keys the capture onto the rig", ok, message)
     fresh = twin.animation_data.action if twin.animation_data else None
@@ -1515,9 +1552,9 @@ def main() -> None:
         fresh is not None and fresh is not previous,
     )
     check(
-        "the bake restores the animator's clock",
-        scene.preview_frame == 7 and preview.preview_scene().frame_current == 7,
-        f"{scene.preview_frame}/{preview.preview_scene().frame_current}",
+        "the bake leaves the capture in the pose it samples",
+        source.data.pose_position == "POSE",
+        f"{pose_before_bake} -> {source.data.pose_position}",
     )
     check(
         "the bake keys only the frames the capture keys",
@@ -1634,7 +1671,7 @@ def main() -> None:
 
     # The motion, not the bind. The evaluated pose of either scene is not
     # dependable in --background (the first read lags and later ones can freeze —
-    # the same reason the viewer's motion is pinned on the fcurves), so the claim
+    # the same reason the capture's motion is pinned on the fcurves), so the claim
     # is proven where it is exact: on the channels. Writing T = S·O through
     # Blender's pose relation reduces it to
     #
@@ -1758,13 +1795,14 @@ def main() -> None:
         str([bone.name for bone in mirror.pose.bones]),
     )
 
-    # -- the viewer's write surface ----------------------------------------- #
-    # `open_window` only runs interactively, and that is exactly where the first
-    # user test crashed: `Window.width` is read-only. These checks pin every
-    # attribute the viewer assigns, so a write that Blender forbids fails here
-    # instead of in someone's face. Types are looked up by RNA id, never by class
-    # name: 5.2 calls these `View3DShading` / `View3DOverlay`, and an earlier
-    # draft of this very check crashed on the wrong name.
+    # -- the viewport surface the tool does write --------------------------- #
+    # The tool owns no window (L34), and the crash that killed the first user
+    # test was an assignment to `Window.width` — read-only, and only reachable
+    # on a real screen. So the guard is a ban: the add-on never assigns a
+    # `Window` property at all, only reads `scene`/`view_layer` and asks the
+    # areas to repaint. Types are looked up by RNA id, never by class name: 5.2
+    # calls these `View3DShading` / `View3DOverlay`, and an earlier draft of this
+    # very check crashed on the wrong name.
     def readonly_of(rna_id: str, prop: str):
         for class_name in dir(bpy.types):
             candidate = getattr(bpy.types, class_name, None)
@@ -1777,68 +1815,60 @@ def main() -> None:
         name: readonly_of("Window", name)
         for name in ("scene", "view_layer", "width", "height", "x", "y")
     }
-    check("the viewer binds its window by scene", window_ro["scene"] is False, str(window_ro))
     check(
-        "the viewer follows that scene's view layer",
-        window_ro["view_layer"] is False,
+        "a window's scene and view layer are there to read",
+        window_ro["scene"] is False and window_ro["view_layer"] is False,
         str(window_ro),
     )
     check(
-        "the viewer does not try to size the window (geometry is read-only)",
+        "a window cannot be sized, which is why nothing tries",
         all(window_ro[name] is True for name in ("width", "height", "x", "y")),
         str(window_ro),
     )
-    check("the viewer can set solid shading", readonly_of("View3DShading", "type") is False)
-    check(
-        "the viewer can hide relationship lines",
-        readonly_of("View3DOverlay", "show_relationship_lines") is False,
-    )
-    framing = {
-        name: readonly_of("RegionView3D", name)
-        for name in ("view_location", "view_distance", "view_perspective")
+
+    package = Path(__file__).resolve().parent.parent / "aimation_transpose"
+    window_writes = {
+        path.name: sorted(set(re.findall(r"\bwindow\.(\w+)\s*=(?!=)", text)))
+        for path in sorted(package.glob("*.py"))
+        for text in (path.read_text(encoding="utf-8"),)
+        if re.search(r"\bwindow\.(\w+)\s*=(?!=)", text)
     }
     check(
-        "the viewer can frame the armature",
-        not any(framing.values()),
-        str(framing),
+        "no module writes a Window property",
+        not window_writes,
+        str(window_writes),
     )
+
     probe_area = next(
         (area for area in bpy.data.screens[0].areas if area.type == "VIEW_3D"), None
     )
     check(
-        "the viewer can ask a viewport to repaint",
+        "the tool can ask a viewport to repaint",
         probe_area is not None and callable(getattr(probe_area, "tag_redraw", None)),
     )
-
-    # Headless never reaches the window writes at all (`window_new` fails its
-    # poll first), so the checks above cannot catch a forbidden assignment in
-    # this function. Read the source instead: the user's crash was exactly an
-    # assignment to a read-only property that no headless path would have hit.
-    # Every assignment is matched, not a fixed list, so a future write to some
-    # other Window property cannot sneak past either.
-    assigned = set(re.findall(r"\bwindow\.(\w+)\s*=", inspect.getsource(preview.open_window)))
-    writable = {name: readonly_of("Window", name) is False for name in sorted(assigned)}
-    forbidden = {name: flag for name, flag in writable.items() if not flag}
-    check(
-        "open_window assigns only writable Window properties",
-        not forbidden,
-        f"assigned={writable}",
-    )
-
-    # Last, because a successful `window_new` in this mode would rebind the only
-    # window's scene and disturb everything above. Headless has no window
-    # manager, so the PASS here is the honest refusal; what must never happen is
-    # an unwritable attribute blowing up the operator (the user's crash).
     try:
-        ok, message = preview.open_window()
-    except AttributeError as error:
-        check("open_window writes only writable attributes", False, str(error))
+        preview.tag_redraw()
+    except Exception as error:  # noqa: BLE001 - the repaint must never raise
+        check("repainting every 3D view never raises", False, repr(error))
     else:
-        check(
-            "open_window refuses headless with a named reason, not a crash",
-            ok is False and "interactive editor" in message,
-            message,
-        )
+        check("repainting every 3D view never raises", True)
+    # The hover overlay decides where to paint by comparing the region Blender
+    # hands the draw handler against the one the modal measured, so a region has
+    # to be identifiable as a plain number (measured on 5.2.3).
+    probe_region = next(
+        (
+            region
+            for area in bpy.data.screens[0].areas
+            for region in area.regions
+            if region.type == "WINDOW"
+        ),
+        None,
+    )
+    check(
+        "a region is identifiable by pointer for the hover overlay",
+        probe_region is not None and isinstance(probe_region.as_pointer(), int),
+        str(probe_region),
+    )
 
     addon.unregister()
 

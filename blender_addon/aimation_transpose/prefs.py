@@ -18,8 +18,9 @@ CAPTURE_FOLDER_DEFAULT = "//captures"
 def _on_folder(_self, context) -> None:
     from . import props
 
-    # The folder field can be drawn from either window, so the scene it should
-    # refresh is the owner, not necessarily the context scene.
+    # The field resolves its scene from the context it is drawn in, never from a
+    # stored one: the same preferences block serves every window the animator
+    # works in, and the scene they are looking at is the one to refresh.
     owner = props.tool_scene(context)
     if owner is None:
         return

@@ -43,7 +43,7 @@ def problem(owner) -> str:
     place the animator can read the answer.
     """
     if owner is None:
-        return "This window is not bound to a working scene"
+        return "No scene is available in this context"
     source = preview.source_armature()
     if source is None:
         return "No capture is loaded"
@@ -132,21 +132,23 @@ def bake(owner) -> tuple[bool, str]:
 
     if owner.mapping_active:
         mapping.finish(owner)
-    saved = _snapshot(owner, rig)
+    # The capture is sampled in its own scene; if a link into the animator's
+    # scene survived a session (or a file saved mid-session), it has to go first
+    # or sampling would drag their playhead and re-evaluate their rig.
+    preview.hide_capture(owner)
+    saved = _snapshot(rig)
     previous = rig.animation_data.action if rig.animation_data else None
-    rest_was = owner.preview_rest
-    # REST returns rest matrices for every bone, so a capture left in bind pose
-    # (mapping does exactly that) would bake a frozen skeleton without saying so.
-    owner.preview_rest = False
-    source.data.pose_position = "POSE"
+    # ``hide_capture`` just ended the session and put the capture back in POSE.
+    # That is the mode sampling needs: REST returns rest matrices for every bone,
+    # so a capture left in bind pose would bake a frozen skeleton without saying
+    # so. Nothing restores REST afterwards — outside a session bind pose does not
+    # exist any more (L34).
     fresh = None
     try:
         fresh = _write(owner, source, rig, links, frames, saved["basis"])
     except Exception as error:  # noqa: BLE001 - any failure must roll back (S9)
         _rollback(rig, previous, _created(rig, fresh, previous), saved)
-        _restore(owner, rest_was, saved)
         return False, f"Bake failed: {error}"
-    _restore(owner, rest_was, saved)
     return (
         True,
         f"Transposed {len(links)} bone(s) over {len(frames)} frame(s) "
@@ -245,7 +247,7 @@ def _matrix(transform: retarget.Rigid):
 
 def _write(owner, source, rig, links, frames, before) -> object:
     """Key every owned channel at every capture frame; return the new action."""
-    scene = preview.preview_scene()
+    scene = preview.capture_scene()
     rig.animation_data_create()
     previous = rig.animation_data.action
     # Detaching first lets ``keyframe_insert`` build the action *and* its slot.
@@ -342,11 +344,10 @@ def _bezier(action) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def _snapshot(owner, rig) -> dict:
-    """The rig's pose and the clocks, as they were before the bake."""
+def _snapshot(rig) -> dict:
+    """The rig's pose, as it was before the bake."""
     return {
         "basis": {bone.name: bone.matrix_basis.copy() for bone in rig.pose.bones},
-        "clock": owner.preview_frame,
     }
 
 
@@ -404,15 +405,6 @@ def _rollback(rig, previous, fresh, saved) -> None:
         bpy.data.actions.remove(fresh)
 
 
-def _restore(owner, rest_was: bool, saved: dict) -> None:
-    """Return the capture to the mode and frame the animator left it in."""
-    owner.preview_rest = rest_was
-    # The direct call, because sampling moved the preview scene's own frame and
-    # a matching ``preview_frame`` fires no RNA update to move it back.
-    preview.show_frame(saved["clock"])
-    owner.preview_frame = saved["clock"]
-
-
 # --------------------------------------------------------------------------- #
 # Operator
 # --------------------------------------------------------------------------- #
@@ -432,7 +424,7 @@ class AIMATION_OT_transpose(bpy.types.Operator):
     def execute(self, context):
         scene = props.tool_scene(context)
         if scene is None:
-            self.report({"WARNING"}, "This viewer window is not bound to a working scene")
+            self.report({"WARNING"}, "No scene is available in this context")
             return {"CANCELLED"}
         ok, message = bake(scene)
         props.report(scene, message)

@@ -6,32 +6,38 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
 
 ## Specs
 
-1. **S1 — Isolated capture viewer.** The selected capture must be visible on its
-   own, never inside the animator's working viewport.
-   User, verbatim: *"podemos tener un visor 3d en el UI de la tool para poder
-   visualizar el esqueleto importado aislando este a ese ventana 3d con un
-   botón play/pause un timeslider que el usuario pueda ver la animación y el
-   esqueleto no moleste en el viewport."*
+1. **S1 — Capture in its own scene, shown only while mapping.** The selected
+   capture must never disturb the animator's scene between sessions, and it
+   must be visible while they map it.
+   User, verbatim (L34): *"vamos a hacer un cambio. La ventana que abre para
+   isolar el esqueleto no esta teniendo uso, es algo que realmente no aporta a
+   nivel de usuario, vamos eliminar esta, no es necesaria."*
+   The original ask (L1) wanted the skeleton isolated in a 3D view of its own;
+   L34 removes that view, so the isolation now lives in the *scene*, not in a
+   window.
    Acceptance: the source armature lives in its own scene (`AImation Capture`)
-   and is shown in a secondary Blender window; the working scene never
-   contains it; the capture plays on the viewer window's own timeline, and the
-   tool's clock (`preview_frame`) mirrors it both ways so scrubbing there
-   never touches the animator's playhead; the capture is imported through the
-   legacy importer with `automatic_bone_orientation=True`, so the skeleton
-   keeps the shape the animator exported instead of an inside-out bone basis.
-   The viewer's own controls live inside the tool panel, directly below the
-   capture list, and report whether the viewer window is open. A panel cannot
-   host a `VIEW_3D` (a panel is drawn in a `UI` region; `VIEW_3D` is an *area*
-   type, and areas own their regions), so the 3D view itself stays a separate
-   window. A play/pause button, a second frame slider and a maximize toggle
-   were all removed by user decision (L14): the viewer window's own timeline
-   already plays and scrubs, and the floating window is already as large as
-   the animator wants it.
-   Checks: headless smoke proving the armature lands in the preview scene and
-   not in the working scene, that a bone whose rest offset goes down from the
-   hips ends with its tail below its head, and that the play, maximize and
-   timer machinery is gone.
-
+   that is **never displayed** — it exists so the bake can `frame_set` the
+   capture without moving the animator's playhead or re-evaluating their rig;
+   the animator's scene contains no capture between sessions; a mapping
+   session links the armature *in addition* into that scene in bind pose and
+   `finish` unlinks it, handing the viewport back; the scene it was linked into
+   is remembered **by name**, so an object the animator owns is never removed;
+   the capture is imported through the legacy importer with
+   `automatic_bone_orientation=True`, so the skeleton keeps the shape the
+   animator exported instead of an inside-out bone basis.
+   The tool opens **no window**: no `wm.window_new`, no viewer operator, no
+   panel box that reports one, no session clock (`preview_frame`,
+   `preview_rest`, `preview_owner`, `props.owner_of`, the `frame_change_pre`
+   handler) — all removed by L34. Play/pause, the second frame slider and the
+   maximize toggle had already gone in L14.
+   Checks: headless smoke proving the armature lands in the capture scene and
+   not in the animator's between sessions, that a session links and unlinks
+   it, that the rig never leaves its own scene, that the bake samples in
+   `POSE` even when a session left the capture in `REST`, and that a bone
+   whose rest offset goes down from the hips ends with its tail below its
+   head; plus `tests/test_blender_addon_window.py`, which bans any viewer name
+   and any `Window` property assignment across the package without Blender.
+  
 2. **S2 — Capture folder, import button, and listbox.** The tool lists the
    captures the animator exported and applies the selected one.
    User, verbatim: *"Dentro de la ventana de la herramienta de transposición
@@ -44,8 +50,8 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
    path without adopting its folder — the capture folder field is the
    whole-folder workflow; a hand-imported row survives folder refreshes and
    selecting or importing a row loads that capture; a Remove button drops the
-   selected row from the list — the viewer keeps showing what is loaded, and a
-   removed folder file comes back on refresh.
+   selected row from the list — the loaded capture stays loaded, and a removed
+   folder file comes back on refresh.
    Checks: pure listing/sorting tests; headless smoke of the list refresh and
    of hand-imported rows loading, surviving refresh, and failing by name when
    their file vanishes, and of removal keeping the selection and never
@@ -77,8 +83,9 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
     podremos seleccionar con ctrl+click un control al que hacer el retarget."*
    Interaction, chosen by the user (L16) and superseded for direct mapping by
    L32: **normal-click a capture bone, then Ctrl-click its rig control in the
-   viewer.** The capture and rig are both shown in that same viewer window, so
-   both clicks reach the mapping modal. Searchable selectors remain for editing
+   animator's own viewport.** A session links the capture into the animator's
+   scene, so both skeletons are drawn there and both clicks reach the mapping
+   modal. Searchable selectors remain for editing
    the names in the mapping table and adding a row; targets include the rig's
    **non-deform** bones plus every empty in the file.
     Acceptance: `pose_position = 'REST'` while mapping (the Bind pose toggle is
@@ -88,8 +95,9 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
     `Bone.color.custom.normal` + `show_bone_colors`, on both the bone and the
     pose bone; removing its mapping row turns its source bone grey again; a link
     is stored by source bone name and repaints on whichever capture armature is
-    loaded; `Esc` / right-click ends the session and returns the viewer to the
-    pose; the modal refuses, by name, to start anywhere but the viewer window; a
+    loaded; `Esc` / right-click ends the session and gives the viewport back; the
+    modal refuses, by name, to start anywhere but a 3D viewport of the session's
+    own scene; a
     rig whose bones are all deform is refused by name instead of showing an empty
     popup (user decision, L26); capture and rig hover labels name only visible
     bones (user requests, L27-L30).
@@ -188,6 +196,7 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
 | T3 | S4, S7 | inline | in progress | `a87a8a1` (PR #9), `00bea55`, `b044320`, `16a0333`, `94119fa` — Existing click-to-map surface, rig-in-viewer, picker and hover fixes; prior interactive popup/hover defects are now resolved (L26-L31). **Expanded by L32:** direct source-click then Ctrl-click target selection; editable target/source/mode columns; Add/Remove mapping rows. Route remains inline: one behavior sharing the existing mapping model, modal and UIList, with no Writer trigger. Built in `18fa2c8` (L32): smoke 165 -> 182 checks green, full pytest exit 0, `ruff check .` clean, installed-GUI probe green; assess `medium` / `under_budget`. **Rebuilt by L33:** the sidebar panel was broken by `ui_units_x`; the table is now sized for the real 280 px region, the mode is a click cell, the list grows with its rows, and `tests/test_blender_addon_layout.py` bans forced item widths — smoke 182 -> 185, pytest and ruff green; the animator confirmed the panel in the real sidebar (L33 g). Pending: the animator's interactive confirmation of the mapping gestures, the three table cells and `Add`/`Remove`. |
 | T4 | S5, S6 | inline | done | `513ab00` — see L23. Transpose bake: `retarget.py` (pure: rest offset `O`, `T = S·O`, `S = T·O⁻¹`, per-link modes, `keyed_frames`), `tests/test_blender_addon_retarget.py` (21 cases green), `transpose.py` (`problem`, `keyed_frames`, `bake`, `AIMATION_OT_transpose`), `MappingItem.mode` + `scene.mapping_index`, `mapping.link` mode preset with `_carries_ik`, `resolves` made public, `AIMATION_UL_links` + the Transpose box. Route evidence: one understood unit, no Writer trigger reason; the math was settled by six throwaway bpy probes recorded in L22. RED/GREEN: smoke 103 -> 143 checks, mutation-tested (6 of 9 caught, the 3 that survived and why in L23), full pytest 526 green, `ruff check .` clean. Pending: the animator's interactive retest after the install sync. Follow-up `8e8e593` (L24): the independent verifier's blocker — a failed bake left the half-built action behind — plus axis-angle restore; smoke 143 -> 149 checks, retarget cases 21 -> 23. |
 | T5 | S8 | inline | pending | Return bake onto the production skeleton + export. |
+| T6 | S1 | inline | done | this work unit — **L34: the isolated viewer window removed.** `preview.py` keeps the capture scene and gains `show_capture`/`hide_capture`/`hold_target_rig`/`release_target_rig`/`tag_redraw`; `open_window`, `viewer_window`, `_shares_layout`, `_configure_viewports`, `frame_viewer`, `_frame_objects`, `_extent_points`, `AIMATION_OT_open_viewer` and the panel's viewer box are gone, as are `preview_frame`/`preview_rest`/`preview_owner`, their RNA callbacks, `props.owner_of` and the `frame_change_pre` handler; `PREVIEW_SCENE` -> `CAPTURE_SCENE`. `transpose.bake` lost its `_restore`/`rest_was` no-op (the capture is never in `REST` after `hide_capture`). Route inline: one understood change inside the existing mapping model, no Writer trigger. RED/GREEN: smoke 185 -> 184 checks; full pytest green; `ruff check .` clean. |
 
 ## Log
 
@@ -1335,3 +1344,57 @@ L33 (2026-11-28, user report verbatim: *"el menú de aimation no se ve bien"*, w
   editing (direct Ctrl-click mapping, the three table cells, `Add`/`Remove`), plus
   the older pendings for L20's popup, L21's rig in the viewer and the Transpose
   button itself.
+
+L34 (2026-12-01, user request verbatim: *"vamos a hacer un cambio. La ventana que
+  abre para isolar el esqueleto no esta teniendo uso, es algo que realmente no
+  aporta a nivel de usuario, vamos eliminar esta, no es necesaria."*) — **the
+  isolated viewer window is removed; the capture is drawn in the animator's own
+  viewport, and only while mapping.** Asked what the capture should do instead,
+  the user chose: pressing `Map bones` shows it in their viewport, in bind pose,
+  next to the rig; `Esc` / Finish makes it disappear and leaves the scene clean,
+  with no extra object saved.
+  (a) **What replaced the window.** `preview.show_capture` links the armature
+  *in addition* into the animator's scene (guarded by `armature.name not in
+  scene.objects`) and sets `pose_position = "REST"`; `hide_capture` unlinks only
+  that link, returns the capture to `POSE`, and records the owning scene **by
+  name**, so an object the animator owns is never removed and a file saved
+  mid-session cannot raise on the next repaint. The rig never moves: it already
+  lives in their scene, so `hold_target_rig`/`release_target_rig` only save and
+  restore its `pose_position`, replacing `show_target_rig`/`hide_target_rig`/
+  `TARGET_COLLECTION`/`_reveal_layer` and the viewport framing. The capture's own
+  scene stays as a **headless evaluation surface** — the bake needs a scene it
+  can `frame_set` without dragging the rig's action into the evaluation — so
+  `PREVIEW_SCENE` became `CAPTURE_SCENE` and `preview_scene()` became
+  `capture_scene()`, while the module name stayed.
+  (b) **What was deleted.** `open_window`, `viewer_window`, `_shares_layout`,
+  `_configure_viewports`, `frame_viewer`, `_frame_objects`, `_extent_points`,
+  `_MIN_VIEW_DISTANCE`, `AIMATION_OT_open_viewer` and the panel's "3D viewer"
+  box; the session clock (`preview_frame`, `preview_rest`, `preview_owner`, their
+  RNA callbacks, `props.owner_of`, `_on_preview_scene_frame` and its
+  `frame_change_pre` registration); `props.tool_scene` collapsed to
+  `getattr(context, "scene", None)`. `tag_viewer_redraw` became `tag_redraw` and
+  tags the `VIEW_3D` areas of every window.
+  (c) **The hover overlay followed the pointer, not a window.** `_ray` now
+  returns `(origin, direction, region)`, `_HOVER["region"]` stores
+  `region.as_pointer()`, and `_hover_region` compares that number instead of
+  `viewer_window()`. Measured on 5.2.3: inside a draw handler the context region
+  differs from draw to draw, so the number is the only stable identity.
+  (d) **The modal's refusal inverted.** `_refusal` used to demand the viewer
+  window; it now returns `None` only when `window.scene is props.tool_scene(context)`,
+  and otherwise names *"Start mapping from a 3D viewport of this scene"*.
+  (e) **A real defect the rewrite exposed.** `transpose.bake` read
+  `rest_was = owner.preview_rest`/`source.data.pose_position` **after**
+  `mapping.finish`/`hide_capture` had already returned the capture to `POSE`, so
+  its "restore the mode" branch had been a no-op since it was written. The smoke
+  caught it in the first run (`REST -> POSE`); `_restore` and the `"clock"`
+  snapshot entry are gone and the bake now simply leaves the capture in the mode
+  sampling requires, pinned by a check.
+  (f) **Evidence.** Smoke 185 -> 184 checks and green; full `pytest` green;
+  `ruff check .` clean. New `tests/test_blender_addon_window.py` (no Blender
+  needed) bans any viewer name and any `<x>.window.<prop> = ...` assignment
+  across the package, because the two facts that make a window costly both live
+  on a real screen: `Window.width`/`height`/`x`/`y` are read-only, and a second
+  window cannot have a private layout.
+  (g) **Pending.** The animator's interactive confirmation after restarting
+  Blender: map a few controls in their own viewport and confirm the capture
+  disappears on finish.

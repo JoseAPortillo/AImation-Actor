@@ -1,8 +1,8 @@
 """Scene state for the transposition panel.
 
-Everything the panel shows lives on the *working* scene, never on the preview
-scene: the tool's clock and selection are properties of the animator's session,
-and the preview scene is a display surface only (S1).
+Everything the panel shows lives on the animator's own scene. The capture's
+scene holds the imported armature and nothing the panel reads: it exists so the
+bake can sample the capture without dragging the animator's playhead (S1).
 """
 
 from __future__ import annotations
@@ -14,16 +14,14 @@ import bpy
 from . import captures, retarget
 
 __all__ = [
-    "PREVIEW_SCENE",
+    "CAPTURE_SCENE",
     "SOURCE_MARKER",
     "SOURCE_NAME",
-    "TARGET_COLLECTION",
     "CaptureItem",
     "MappingItem",
     "explicit_path",
     "index_of",
     "link_of",
-    "owner_of",
     "refresh_captures",
     "remove_capture",
     "selected_name",
@@ -31,16 +29,14 @@ __all__ = [
     "tool_scene",
 ]
 
-#: The scene holding the imported capture. It is never the working scene.
-PREVIEW_SCENE = "AImation Capture"
+#: The scene the imported capture is authored in. It is never displayed — no
+#: window shows it — and it exists so the bake can evaluate the capture on its
+#: own frames without moving the animator's playhead.
+CAPTURE_SCENE = "AImation Capture"
 #: Name the source armature is normalised to (the FBX importer invents its own).
 SOURCE_NAME = "AImation Capture Rig"
 #: Custom property marking the source armature, so a rename never breaks it.
 SOURCE_MARKER = "aimation_capture_source"
-#: The preview scene's own collection holding the target rig while mapping runs.
-#: Kept separate from the scene's objects so unlinking the rig never touches the
-#: capture, and so a stale entry from a saved session is easy to find.
-TARGET_COLLECTION = "AImation Target"
 
 #: Guards the RNA update callbacks while the capture list is being rebuilt.
 _RESTORING = False
@@ -93,29 +89,9 @@ class MappingItem(bpy.types.PropertyGroup):
     )
 
 
-def owner_of(scene) -> bpy.types.Scene | None:
-    """The scene whose tool state ``scene`` should act on (S1).
-
-    Every tool property lives on the *animator's* scene. The preview scene carries
-    its own empty copy of them (RNA properties registered on ``bpy.types.Scene``
-    exist on every scene), so acting on the preview scene's copy would silently
-    drive nothing. The preview scene records its owner, and that is followed here.
-    """
-    if scene is None:
-        return None
-    if scene.name == PREVIEW_SCENE:
-        return scene.preview_owner
-    return scene
-
-
 def tool_scene(context) -> bpy.types.Scene | None:
-    """The owner scene resolved from a draw/operator context.
-
-    Without this the tool appears to vanish the moment the viewer opens: the
-    viewer window's scene *is* the preview scene, so its controls would be
-    reading an empty copy of themselves.
-    """
-    return owner_of(getattr(context, "scene", None))
+    """The scene a draw/operator context acts on: its own."""
+    return getattr(context, "scene", None)
 
 
 def refresh_captures(scene, context) -> int:
@@ -177,7 +153,7 @@ def index_of(scene, name: str) -> int | None:
 
 
 def remove_capture(scene, name: str) -> bool:
-    """Drop ``name``'s row from the list; the viewer keeps what it shows (S2).
+    """Drop ``name``'s row from the list; the loaded capture stays loaded (S2).
 
     A folder refresh is the folder's truth and will re-list a removed folder
     file; only hand-imported rows are gone for good. The selection follows the
@@ -244,7 +220,7 @@ def _set_status(scene, message: str) -> None:
 def _on_capture_index(scene, context) -> None:
     if _RESTORING:
         return
-    owner = owner_of(scene)
+    owner = tool_scene(context)
     if owner is None:
         return
     name = selected_name(owner)
@@ -253,35 +229,6 @@ def _on_capture_index(scene, context) -> None:
     from . import preview
 
     preview.schedule_load(owner.name, name)
-
-
-def _on_preview_frame(scene, context) -> None:
-    from . import preview
-
-    preview.show_frame(scene.preview_frame)
-
-
-def _on_preview_rest(scene, context) -> None:
-    owner = owner_of(scene)
-    if owner is None:
-        return
-    from . import preview
-
-    preview.apply_rest(owner)
-
-
-def _on_preview_scene_frame(scene, _depsgraph=None) -> None:
-    """Scrubbing the preview window's own timeline feeds the tool's clock back.
-
-    Without this the preview window would inherit the animator's layout — and
-    therefore its timeline — and the two clocks would disagree.
-    """
-    if scene.name != PREVIEW_SCENE:
-        return
-    owner = scene.preview_owner
-    if owner is None or owner.preview_frame == scene.frame_current:
-        return
-    owner.preview_frame = scene.frame_current
 
 
 def _rig_poll(_self, obj) -> bool:
@@ -304,31 +251,17 @@ def register() -> None:
         default=-1, update=_on_capture_index
     )
     scene.capture_loaded = bpy.props.StringProperty(  # type: ignore[attr-defined]
-        default="", description="The capture file currently in the preview scene"
+        default="", description="The capture currently loaded"
     )
     scene.capture_first = bpy.props.IntProperty(default=0)  # type: ignore[attr-defined]
     scene.capture_last = bpy.props.IntProperty(default=0)  # type: ignore[attr-defined]
     scene.capture_fps = bpy.props.FloatProperty(default=24.0, min=0.0)  # type: ignore[attr-defined]
-    scene.preview_frame = bpy.props.IntProperty(  # type: ignore[attr-defined]
-        default=0, update=_on_preview_frame
-    )
-    scene.preview_rest = bpy.props.BoolProperty(  # type: ignore[attr-defined]
-        default=False,
-        name="Bind pose",
-        description="Freeze the capture in its bind pose for mapping; animation is not "
-        "evaluated while this is on",
-        update=_on_preview_rest,
-    )
-    scene.preview_owner = bpy.props.PointerProperty(type=bpy.types.Scene)  # type: ignore[attr-defined]
     scene.target_rig = bpy.props.PointerProperty(  # type: ignore[attr-defined]
         type=bpy.types.Object, poll=_rig_poll
     )
-    bpy.app.handlers.frame_change_pre.append(_on_preview_scene_frame)
 
 
 def unregister() -> None:
-    if _on_preview_scene_frame in bpy.app.handlers.frame_change_pre:
-        bpy.app.handlers.frame_change_pre.remove(_on_preview_scene_frame)
     scene = bpy.types.Scene
     for name in (
         "mapping_pending",
@@ -336,9 +269,6 @@ def unregister() -> None:
         "mapping_items",
         "mapping_index",
         "target_rig",
-        "preview_owner",
-        "preview_rest",
-        "preview_frame",
         "capture_fps",
         "capture_last",
         "capture_first",

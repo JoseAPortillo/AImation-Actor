@@ -340,6 +340,24 @@ are the bar for a change to be acceptable.
   touching `bpy` is proven by `blender_addon/tests/headless_smoke.py`. Never
   import the add-on package as a package from pytest — its `__init__` imports
   `bpy`.
+- **The add-on opens no window** (user decision 2026-12-01, L34). The isolated
+  viewer window that showed the capture skeleton on its own is gone: it added
+  nothing the animator's own viewport does not give them. The capture now lives
+  in its own scene that is **never displayed** — that scene exists so the bake
+  can `frame_set` the capture without moving the animator's playhead or
+  re-evaluating their rig — and a mapping session links the armature *in
+  addition* into the animator's scene in bind pose, unlinking it on finish and
+  recording the owning scene **by name** so an object the animator owns is never
+  removed. The session no longer touches the rig's parenting or collection at
+  all: the rig is already in their scene, so `hold_target_rig` /
+  `release_target_rig` only save and restore its `pose_position`. The session
+  clock went with the window (`preview_frame`, `preview_rest`, `preview_owner`,
+  their RNA callbacks, `props.owner_of` and the `frame_change_pre` handler);
+  `PREVIEW_SCENE` became `CAPTURE_SCENE`, and `tag_viewer_redraw` became
+  `tag_redraw`, which tags the `VIEW_3D` areas of every window because the
+  capture is drawn in whichever one the animator is working in.
+  `tests/test_blender_addon_window.py` bans any viewer name and any assignment to
+  a `Window` property across the package, without needing Blender.
 - **Blender window facts the add-on depends on** (all measured on 5.2.3):
   `Window.scene` and `Window.view_layer` are writable; `Window.width`, `height`,
   `x` and `y` are **read-only** and there is no resize operator, so a script
@@ -350,7 +368,9 @@ are the bar for a change to be acceptable.
   viewport. The classes are `View3DShading` / `View3DOverlay` (not
   `SpaceShading` / `SpaceOverlay`). In `--background` there is one window and
   `wm.window_new` fails its poll, so window behaviour is only ever a manual
-  check.
+  check. These facts are kept because they are why the window never comes back:
+  it could not be sized, and it could not have a private layout, so every attempt
+  to make it useful rewrote the animator's own viewport.
 - **A panel cannot widen itself.** `UILayout.ui_units_x` reads like "make this
   layout this wide", and its own description is *"Fixed size along the X for items
   in this (sub)layout"*: inside a panel's `draw` it forces the width of **every
@@ -372,7 +392,11 @@ are the bar for a change to be acceptable.
   3D view with the tab. `wm.window_fullscreen_toggle` exists
   (`WM_OT_window_fullscreen_toggle`) and `screen.screen_full_area`
   (`SCREEN_OT_screen_full_area`) exists for areas, but `Window` exposes **no
-  readable fullscreen state**, so any maximize control is a blind toggle.
+  readable fullscreen state**, so any maximize control is a blind toggle. The
+  viewer this bullet used to describe no longer exists (L34) — the capture is
+  drawn in the animator's own viewport during a mapping session — but the
+  impossibility itself stands, and it is the reason a "3D view inside the panel"
+  request can only ever be answered with a viewport of its own.
 - **Bone colours and the search popup, measured on 5.2.3** (they shape the
   click-to-map surface): `BoneColor` exposes `palette` (writable, including
   `CUSTOM`), `is_custom` (**read-only**) and `custom` — a **read-only pointer**

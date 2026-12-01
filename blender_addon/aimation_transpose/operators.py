@@ -15,7 +15,6 @@ from . import captures, prefs, preview, props
 
 __all__ = [
     "AIMATION_OT_import_capture",
-    "AIMATION_OT_open_viewer",
     "AIMATION_OT_refresh_captures",
     "AIMATION_OT_remove_capture",
 ]
@@ -45,8 +44,8 @@ class AIMATION_OT_refresh_captures(bpy.types.Operator):
 
     def execute(self, context):
         scene = props.tool_scene(context)
-        if scene is None:  # a viewer window with no owner has no state to drive
-            message = "This viewer window is not bound to a working scene"
+        if scene is None:  # no owner scene: nothing to drive
+            message = "No scene is available in this context"
             self.report({"WARNING"}, message)
             return {"CANCELLED"}
         count = props.refresh_captures(scene, context)
@@ -83,8 +82,8 @@ class AIMATION_OT_import_capture(bpy.types.Operator, ImportHelper):
 
     def execute(self, context):
         scene = props.tool_scene(context)
-        if scene is None:  # a viewer window with no owner has no state to drive
-            message = "This viewer window is not bound to a working scene"
+        if scene is None:  # no owner scene: nothing to drive
+            message = "No scene is available in this context"
             self.report({"WARNING"}, message)
             return {"CANCELLED"}
         path = Path(bpy.path.abspath(self.filepath))
@@ -129,15 +128,15 @@ class AIMATION_OT_remove_capture(bpy.types.Operator):
     bl_idname = "aimation.remove_capture"
     bl_label = "Remove"
     bl_description = (
-        "Remove the selected capture from the list; the viewer keeps showing "
-        "what is loaded. A removed folder file comes back on Refresh"
+        "Remove the selected capture from the list; the loaded capture stays "
+        "loaded. A removed folder file comes back on Refresh"
     )
     bl_options = {"REGISTER"}
 
     def execute(self, context):
         scene = props.tool_scene(context)
-        if scene is None:  # a viewer window with no owner has no state to drive
-            message = "This viewer window is not bound to a working scene"
+        if scene is None:  # no owner scene: nothing to drive
+            message = "No scene is available in this context"
             self.report({"WARNING"}, message)
             return {"CANCELLED"}
         name = props.selected_name(scene)
@@ -156,34 +155,10 @@ class AIMATION_OT_remove_capture(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class AIMATION_OT_open_viewer(bpy.types.Operator):
-    bl_idname = "aimation.open_viewer"
-    bl_label = "Open 3D Viewer"
-    bl_description = "Open the isolated preview window; the capture never enters your viewport"
-    bl_options = {"REGISTER"}
-
-    def execute(self, context):
-        scene = props.tool_scene(context)
-        if scene is None:  # a viewer window with no owner has no state to drive
-            message = "This viewer window is not bound to a working scene"
-            self.report({"WARNING"}, message)
-            return {"CANCELLED"}
-        name = props.selected_name(scene)
-        if preview.source_armature() is None and name is not None:
-            preview.schedule_load(scene.name, name)
-        ok, message = preview.open_window()
-        props.report(scene, message)
-        if not ok:
-            self.report({"WARNING"}, message)
-            return {"CANCELLED"}
-        return {"FINISHED"}
-
-
 _OPERATORS = (
     AIMATION_OT_refresh_captures,
     AIMATION_OT_import_capture,
     AIMATION_OT_remove_capture,
-    AIMATION_OT_open_viewer,
 )
 
 

@@ -1,4 +1,14 @@
-"""The isolated preview scene and the capture armature that lives in it (S1).
+"""The capture's own scene, and the armature that lives in it (S1, S4).
+
+The tool owns no window. The capture is imported into a scene of its own
+(``props.CAPTURE_SCENE``) that is **never displayed**: that scene exists because
+the bake has to evaluate the capture on its own frames, at its own rate, without
+moving the animator's playhead or re-evaluating their rig (``transpose._write``).
+A mapping session borrows the armature instead of the scene — it is linked *in
+addition* into the animator's scene, so both skeletons are drawn in the viewport
+the animator already works in and the mapping modal sees their clicks (S4). The
+isolated viewer window this module used to open was removed by user decision
+(L34): it added nothing the animator's own viewport does not already give them.
 
 The application's exports carry their own frame rate (``GlobalSettings``:
 ``TimeMode`` plus ``CustomFrameRate``), and Blender's importer honours it — the
@@ -13,33 +23,32 @@ from __future__ import annotations
 from pathlib import Path
 
 import bpy
-from mathutils import Vector
 
 from . import captures, props
 
 __all__ = [
-    "apply_rest",
-    "frame_viewer",
-    "hide_target_rig",
+    "capture_scene",
+    "hide_capture",
+    "hold_target_rig",
     "load_capture",
-    "open_window",
-    "preview_scene",
+    "release_target_rig",
     "schedule_load",
-    "show_frame",
-    "show_target_rig",
+    "show_capture",
     "source_armature",
-    "viewer_window",
+    "tag_redraw",
 ]
-
-_MIN_VIEW_DISTANCE = 2.0
 
 #: Coalesces rapid listbox clicks into one deferred load.
 _pending: tuple[str, str] | None = None
 
-#: What ``show_target_rig`` changed, by name (never a datablock reference: the
-#: animator can delete the rig while the session runs), so the session can put it
-#: back. ``None`` means the viewer is not showing a rig.
-_shown: dict | None = None
+#: The name of the animator's scene the capture is linked into for a session.
+#: Stored by name, never by reference: the animator can close that scene while
+#: the session runs, and a dead datablock would raise on every repaint.
+_LINKED: str | None = None
+
+#: What ``hold_target_rig`` borrowed, by name for the same reason. ``None``
+#: means the session is not holding a rig.
+_HELD: dict | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -47,11 +56,11 @@ _shown: dict | None = None
 # --------------------------------------------------------------------------- #
 
 
-def preview_scene() -> bpy.types.Scene:
+def capture_scene() -> bpy.types.Scene:
     """The dedicated scene holding only the imported capture (S1)."""
-    scene = bpy.data.scenes.get(props.PREVIEW_SCENE)
+    scene = bpy.data.scenes.get(props.CAPTURE_SCENE)
     if scene is None:
-        scene = bpy.data.scenes.new(props.PREVIEW_SCENE)
+        scene = bpy.data.scenes.new(props.CAPTURE_SCENE)
         scene.render.fps = 24
         scene.unit_settings.system = "METRIC"
     return scene
@@ -59,7 +68,7 @@ def preview_scene() -> bpy.types.Scene:
 
 def source_armature() -> bpy.types.Object | None:
     """The capture armature, found by marker so a rename never loses it."""
-    scene = bpy.data.scenes.get(props.PREVIEW_SCENE)
+    scene = bpy.data.scenes.get(props.CAPTURE_SCENE)
     if scene is None:
         return None
     for obj in scene.objects:
@@ -68,131 +77,99 @@ def source_armature() -> bpy.types.Object | None:
     return None
 
 
-def show_frame(frame: int) -> None:
-    """Drive the preview scene from the tool's clock (S1)."""
-    scene = bpy.data.scenes.get(props.PREVIEW_SCENE)
-    if scene is None or scene.frame_current == frame:
-        return
-    scene.frame_set(frame)
-    tag_viewer_redraw()
+def tag_redraw() -> None:
+    """Repaint the 3D views: the capture is drawn in the animator's own viewport.
 
-
-def tag_viewer_redraw() -> None:
-    """Ask the windows showing the preview scene to repaint.
-
-    The clock advances on a timer while the animator's own window is the active
-    one, so nothing else would tell the viewer to repaint: the frame changes and
-    the window keeps showing the pose it last drew. Anything that changes what
-    the viewer *should* show without its own gesture — the hover overlay among
-    them — calls this too.
+    Anything that changes what those views *should* show without a gesture of
+    their own — the hover overlay, a colour change, the session starting or
+    ending — calls this, because Blender will not redraw on its own schedule.
     """
-    scene = bpy.data.scenes.get(props.PREVIEW_SCENE)
-    if scene is None:
-        return
     for window in bpy.context.window_manager.windows:
-        if window.scene != scene:
-            continue
         for area in window.screen.areas:
-            area.tag_redraw()
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
 
 
-def apply_rest(owner) -> None:
-    """Show the capture in its bind pose (mapping) or in pose (playback)."""
+# --------------------------------------------------------------------------- #
+# The session's two skeletons
+# --------------------------------------------------------------------------- #
+
+
+def show_capture(owner) -> tuple[bool, str]:
+    """Link the capture into the animator's scene for the session (S4).
+
+    It is linked **in addition** to its own scene, never moved out of it: the
+    bake still samples it there, and ``hide_capture`` only removes this link.
+    Bind pose is not a preference here — the animator maps the skeleton the
+    capture was authored in, not a pose the animation invented at the current
+    frame — and the two skeletons then sit at the same world origin they would
+    have shared in the old viewer, so nothing about the mapping surface moves.
+    """
+    global _LINKED
+    armature = source_armature()
+    if armature is None:
+        return False, "Load a capture before mapping bones"
+    if armature.name not in owner.objects:
+        owner.collection.objects.link(armature)
+    _LINKED = owner.name
+    armature.data.pose_position = "REST"
+    tag_redraw()
+    return True, f"{armature.name} is shown in bind pose"
+
+
+def hide_capture(owner=None) -> None:
+    """Unlink the capture from the animator's scene; the session is over (S4).
+
+    Safe to call when nothing is linked, and safe on a file that was saved
+    mid-session: with no recorded scene the given ``owner`` is tried instead, so
+    a stale link never outlives the next session. The armature goes back to
+    POSE — the state the bake samples and the state the animator expects — even
+    though no viewport is drawing it any more.
+    """
+    global _LINKED
+    name, _LINKED = _LINKED, None
     armature = source_armature()
     if armature is None:
         return
-    armature.data.pose_position = "REST" if owner.preview_rest else "POSE"
+    scene = bpy.data.scenes.get(name) if name else owner
+    if scene is not None and armature.name in scene.objects:
+        scene.collection.objects.unlink(armature)
+    armature.data.pose_position = "POSE"
+    tag_redraw()
 
 
-# --------------------------------------------------------------------------- #
-# The rig, shown next to the capture
-# --------------------------------------------------------------------------- #
+def hold_target_rig(rig) -> None:
+    """Put the rig in bind pose for the session, remembering what to restore (S4).
 
-
-def _target_collection(scene, create: bool):
-    """The preview scene's collection for the rig, created only when asked."""
-    for child in scene.collection.children:
-        if child.name == props.TARGET_COLLECTION:
-            return child
-    if not create:
-        return None
-    collection = bpy.data.collections.new(props.TARGET_COLLECTION)
-    scene.collection.children.link(collection)
-    return collection
-
-
-def show_target_rig(rig) -> tuple[bool, str]:
-    """Link ``rig`` into the preview scene so its controls can be seen (S4).
-
-    A window shows one scene, so the rig cannot be drawn next to the capture
-    unless it lives in that same scene. It is linked **in addition** to the
-    animator's own collection, never moved out of it: their viewport keeps
-    drawing the rig, and ``hide_target_rig`` only unlinks this one collection.
-    The rig's mesh is deliberately not linked — the animator needs the control
-    skeleton, not a body that would hide it.
-
-    The rig goes to its bind pose for the duration. The capture is mapped in
-    bind pose too, so the two skeletons are compared like against like, and the
-    rig's own animation cannot move a control away from where it actually sits.
+    The rig already lives in the animator's scene — the capture joins it, not
+    the other way round — so nothing is linked or moved here; only the one
+    viewport state the session borrows is recorded. Bind pose for both is what
+    makes a control and a capture bone comparable like against like, and it
+    stops the rig's own animation from moving a control away from where it sits.
     """
-    global _shown
-    scene = preview_scene()
-    collection = _target_collection(scene, create=True)
-    # A .blend saved mid-session keeps this collection. Whatever is in it that
-    # is not the current target must not stay in the viewer.
-    for other in list(collection.objects):
-        if other != rig:
-            collection.objects.unlink(other)
-
-    if _shown is not None and _shown["name"] != rig.name:
-        hide_target_rig()
-        collection = _target_collection(scene, create=True)
-    if _shown is None:
-        _shown = {
-            "name": rig.name,
-            "pose_position": rig.data.pose_position,
-            "hide_viewport": rig.hide_viewport,
-        }
+    global _HELD
+    if _HELD is not None and _HELD["name"] != rig.name:
+        release_target_rig()
+    if _HELD is None:
+        _HELD = {"name": rig.name, "pose_position": rig.data.pose_position}
     rig.data.pose_position = "REST"
-    rig.hide_viewport = False
-    if rig.name not in collection.objects:
-        collection.objects.link(rig)
-    collection.hide_viewport = False
-    _reveal_layer(scene, collection)
-    frame_viewer()
-    return True, f"{rig.name} is shown in bind pose"
+    tag_redraw()
 
 
-def hide_target_rig() -> None:
-    """Unlink the rig from the viewer and restore the state the session changed.
+def release_target_rig() -> None:
+    """Put the rig back the way the session found it.
 
-    Safe to call when nothing is shown: a session that ended twice, or one whose
+    Safe to call when nothing is held: a session that ended twice, or one whose
     rig the animator deleted, must not raise.
     """
-    global _shown
-    record, _shown = _shown, None
-    scene = bpy.data.scenes.get(props.PREVIEW_SCENE)
-    if scene is None:
+    global _HELD
+    record, _HELD = _HELD, None
+    if record is None:
         return
-    collection = _target_collection(scene, create=False)
-    if collection is None:
-        return
-    if record is not None:
-        rig = bpy.data.objects.get(record["name"])
-        if rig is not None:
-            rig.data.pose_position = record["pose_position"]
-            rig.hide_viewport = record["hide_viewport"]
-    for obj in list(collection.objects):
-        collection.objects.unlink(obj)
-
-
-def _reveal_layer(scene, collection) -> None:
-    """Make sure no view-layer flag hides the collection the rig sits in."""
-    for layer in scene.view_layers:
-        child = layer.layer_collection.children.get(collection.name)
-        if child is not None:
-            child.exclude = False
-            child.hide_viewport = False
+    rig = bpy.data.objects.get(record["name"])
+    if rig is not None:
+        rig.data.pose_position = record["pose_position"]
+        tag_redraw()
 
 
 # --------------------------------------------------------------------------- #
@@ -229,7 +206,7 @@ def load_capture(owner, name: str, directory: str) -> tuple[bool, str]:
     """Import ``name`` as the single source armature, swapping when possible.
 
     Returning ``(ok, message)`` keeps every failure visible in the panel (S9);
-    the caller never has to guess why the viewer stayed empty.
+    the caller never has to guess why nothing loaded.
     """
     if owner.capture_loaded == name and source_armature() is not None:
         return True, f"{name} is already loaded"
@@ -273,7 +250,7 @@ def load_capture(owner, name: str, directory: str) -> tuple[bool, str]:
 
     _mark(source)
     _make_stepped(action)
-    _bind_clock(owner, source, action, fps)
+    _publish(owner, action, fps)
     owner.capture_loaded = name
     return True, f"Loaded {name} ({len(source.data.bones)} bones)"
 
@@ -282,10 +259,10 @@ def _make_stepped(action) -> int:
     """Re-assert stepped keys on the imported action, and return how many.
 
     Blender's FBX importer never reads ``KeyAttrFlags``: its own source says
-    *"Currently, linear interpolation is assumed, but FBX does store how
-    keyframes should be interpolated"* (``import_fbx.py:716``), so a capture that
-    leaves this application stepped (``KeyAttrFlags`` ``24836`` = CONSTANT) comes
-    back looking smooth. The viewer would then show in-between poses that do not
+    *"Currently, linear interpolation is assumed, but FBX does store how keyframes
+    should be interpolated"* (``import_fbx.py:716``), so a capture that leaves
+    this application stepped (``KeyAttrFlags`` ``24836`` = CONSTANT) comes back
+    looking smooth. The viewport would then show in-between poses that do not
     exist in the animator's file, which is the one thing this tool must not do.
     """
     points = []
@@ -331,7 +308,7 @@ def _import(path: Path) -> tuple[list[bpy.types.Object], float]:
     never left behind (S9) — the animator's scene is the scene the import would
     otherwise pollute.
     """
-    scene = preview_scene()
+    scene = capture_scene()
     working = bpy.context.scene
     snapshot = _snapshot(working)
     before = {obj.as_pointer() for obj in bpy.data.objects}
@@ -437,155 +414,23 @@ def _same_bones(left: bpy.types.Object, right: bpy.types.Object) -> bool:
     }
 
 
-def _bind_clock(owner, source: bpy.types.Object, action, fps: float) -> None:
-    """Publish the capture's frames and rate to the tool's clock (S1)."""
-    scene = preview_scene()
+def _publish(owner, action, fps: float) -> None:
+    """Publish the capture's frames and rate to the animator's scene (S1)."""
+    scene = capture_scene()
     start, end = action.frame_range
     first, last = int(round(start)), int(round(end))
     owner.capture_first = first
     owner.capture_last = last
     owner.capture_fps = float(fps if fps > 0.0 else 24.0)
-    # Whole-number rates only: the preview timeline is a display, and the clock
-    # keeps the exact value in ``capture_fps`` (a 23.976 capture ticks at 23.976).
+    # Whole-number rates only: the capture scene is sampled by frame index, and
+    # the exact value stays in ``capture_fps`` (a 23.976 capture reads 23.976).
     scene.render.fps = max(int(round(owner.capture_fps)), 1)
     scene.render.fps_base = 1.0
     scene.frame_start = first
     scene.frame_end = max(last, first)
-    # The viewer window's context scene IS this preview scene, so the panel and
-    # the operators have to be able to walk back to the animator's scene from it.
-    scene.preview_owner = owner
     scene.frame_set(first)
-    owner.preview_frame = first
-    apply_rest(owner)
-    frame_viewer()
     # The capture was replaced or re-adopted: the mapping links are keyed by
     # bone name and must repaint on whichever armature is showing now (S7).
     from . import mapping
 
     mapping.refresh_colours(owner)
-    tag_viewer_redraw()
-
-
-# --------------------------------------------------------------------------- #
-# The window
-# --------------------------------------------------------------------------- #
-
-
-def viewer_window():
-    """The window currently showing the preview scene, or ``None``.
-
-    Found every call instead of remembered: the animator can close the viewer at
-    any time, and a stale reference would make the controls lie about it (S9).
-    """
-    scene = bpy.data.scenes.get(props.PREVIEW_SCENE)
-    if scene is None:
-        return None
-    for window in bpy.context.window_manager.windows:
-        if window.scene == scene:
-            return window
-    return None
-
-
-def open_window() -> tuple[bool, str]:
-    """Open (or focus) the secondary window showing the preview scene (S1)."""
-    scene = preview_scene()
-    if viewer_window() is not None:
-        return True, "The 3D viewer is already open"
-    try:
-        bpy.ops.wm.window_new()
-    except RuntimeError as error:  # background mode has no window manager
-        return False, f"The 3D viewer needs the interactive editor: {error}"
-    window = bpy.context.window_manager.windows[-1]
-    window.scene = scene
-    # The view layer follows the scene: the viewer's own timeline and viewport
-    # must belong to the preview scene, not to the animator's.
-    if scene.view_layers:
-        window.view_layer = scene.view_layers[0]
-    # The window is deliberately NOT sized: `Window.width`, `Window.height`,
-    # `Window.x` and `Window.y` are read-only in Blender 5.2 and there is no
-    # resize operator, so geometry is the animator's to decide by dragging.
-    if _shares_layout(window):
-        # `wm.window_new` gave the viewer the SAME Screen datablock as the
-        # animator's window. Areas belong to the Screen, not to the window, so
-        # shading or view changes here would rewrite their viewport — the one
-        # thing isolation forbids (S1). Leave the layout alone and say so.
-        return True, (
-            "3D viewer opened, but it shares your window layout: "
-            "the tool did not change your viewport shading or framing"
-        )
-    _configure_viewports(window)
-    frame_viewer()
-    return True, "3D viewer opened"
-
-
-def _shares_layout(window) -> bool:
-    """Whether another window is displaying the same Screen as ``window``."""
-    return any(
-        other != window and other.screen == window.screen
-        for other in bpy.context.window_manager.windows
-    )
-
-
-def _configure_viewports(window) -> None:
-    if _shares_layout(window):
-        return
-    for area in window.screen.areas:
-        if area.type != "VIEW_3D":
-            continue
-        space = area.spaces.active
-        if space is None:
-            continue
-        space.shading.type = "SOLID"
-        space.overlay.show_relationship_lines = False
-
-
-def frame_viewer() -> None:
-    """Frame the capture and, while mapping, the rig shown next to it.
-
-    Framing the capture alone would leave a taller rig partly out of view, so the
-    union of both is used whenever the rig is in the preview scene.
-    """
-    objects = [source_armature()]
-    scene = bpy.data.scenes.get(props.PREVIEW_SCENE)
-    collection = None if scene is None else _target_collection(scene, create=False)
-    if collection is not None:
-        objects.extend(collection.objects)
-    _frame_objects([obj for obj in objects if obj is not None])
-
-
-def _frame_objects(objects) -> None:
-    """Point every preview viewport at these objects without an operator."""
-    points = []
-    for obj in objects:
-        points.extend(obj.matrix_world @ point for point in _extent_points(obj))
-    if not points:
-        return
-    center = sum(points, Vector()) / len(points)
-    size = max((point - center).length for point in points) * 2.0
-    distance = max(size, _MIN_VIEW_DISTANCE) * 1.4
-    scene = bpy.data.scenes.get(props.PREVIEW_SCENE)
-    for window in bpy.context.window_manager.windows:
-        if window.scene != scene or _shares_layout(window):
-            continue
-        for area in window.screen.areas:
-            if area.type != "VIEW_3D":
-                continue
-            region = area.spaces.active.region_3d
-            if region is not None:
-                region.view_location = center
-                region.view_distance = distance
-                region.view_perspective = "PERSP"
-
-
-def _extent_points(obj):
-    """The points that bound ``obj`` on screen, in its own space."""
-    if obj.type != "ARMATURE":
-        yield obj.location
-        return
-    if obj.data.pose_position == "REST":
-        bones = ((bone.head_local, bone.tail_local) for bone in obj.data.bones)
-    else:
-        bones = ((bone.head, bone.tail) for bone in obj.pose.bones)
-    for head, tail in bones:
-        yield head
-        yield tail

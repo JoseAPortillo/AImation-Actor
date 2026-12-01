@@ -1,16 +1,17 @@
 """Click-to-map surface: link capture bones to rig controls (S4, S7).
 
-The animator sees the capture in bind pose beside the rig in the viewer window.
-A normal click selects the capture bone; Ctrl-clicking a visible, non-deform
-rig control stores the link and turns the capture bone green. The mapping table
-also lets the animator choose either name from a searchable selector, change the
-transfer mode, and add or remove rows. While the pointer moves, the bone under
-it is named in the viewport, so nothing is mapped blind.
+The animator sees the capture in bind pose beside the rig, in **their own 3D
+viewport**: a session links the capture armature into the animator's scene (and
+hands it back on finish), so nothing of the tool's is left in their file and no
+second window is needed. A normal click selects the capture bone; Ctrl-clicking a
+visible, non-deform rig control stores the link and turns the capture bone green.
+The mapping table also lets the animator choose either name from a searchable
+selector, change the transfer mode, and add or remove rows. While the pointer
+moves, the bone under it is named in the viewport, so nothing is mapped blind.
 
-The gesture lives in the viewer window on purpose. A modal operator only
-receives mouse events from the window it started in (measured on Blender
-5.2.3), so both armatures are shown in the same viewer scene during mapping
-while the rig remains in the animator's own scene.
+The gesture has to live in that viewport: a modal operator only receives mouse
+events from the window it started in (measured on 5.2.3), and both armatures are
+drawn there.
 
 Everything here is ``bpy`` shell. The ray mathematics is pure and lives in
 :mod:`picking`, which the repository's pytest run covers.
@@ -83,12 +84,13 @@ _NO_CHOICE = "__none__"
 _EDIT_CHOICES: dict[str, tuple[str, tuple[str, str, str]]] = {}
 _EDIT_NONE = "__no_mapping_choice__"
 
-#: The bone the pointer is over, and the world point to hang its name on. Empty
-#: whenever no bone is under the pointer, which is what keeps the overlay
-#: invisible outside a mapping session: a draw handler cannot ask Blender where
-#: the mouse is, so the modal is the only thing that can carry that fact to the
-#: next redraw.
-_HOVER: dict = {"label": "", "point": None}
+#: The bone the pointer is over, the world point to hang its name on, and the
+#: ``Region`` it was measured in (as a pointer, since a region datablock can be
+#: torn down while the handler still holds the number). Empty whenever no bone
+#: is under the pointer, which is what keeps the overlay invisible outside a
+#: mapping session: a draw handler cannot ask Blender where the mouse is, so the
+#: modal is the only thing that can carry that fact to the next redraw.
+_HOVER: dict = {"label": "", "point": None, "region": None}
 
 #: ``blf`` font slot and size. ``blf.size`` takes exactly two arguments in 5.2.3
 #: (measured: the three-argument form raises ``TypeError``).
@@ -124,31 +126,28 @@ def activate(owner) -> tuple[bool, str]:
     # Bind pose is not a preference here: the animator must click the skeleton
     # the capture was authored in, not a pose the animation invented at the
     # current frame.
-    owner.preview_rest = True
     armature.data.show_bone_colors = True
-    # The rig joins the viewer, in bind pose too, so a control and a capture bone
-    # can be compared in one view (S4). A failure is a named reason, never a
-    # silently empty viewport (S9).
-    shown, message = preview.show_target_rig(rig)
+    # The capture joins the animator's own scene for the session, and both
+    # skeletons go to bind pose so a control and a capture bone are compared
+    # like against like (S4).
+    shown, message = preview.show_capture(owner)
     if not shown:
         owner.mapping_active = False
-        owner.preview_rest = False
         return False, message
+    preview.hold_target_rig(rig)
     refresh_colours(owner)
     return True, f"Mapping: click a capture bone ({len(owner.mapping_items)} linked)"
 
 
 def finish(owner) -> None:
-    """End the mapping session: playback back, amber cleared (S4)."""
+    """End the mapping session: the capture leaves the viewport (S4)."""
     owner.mapping_active = False
     owner.mapping_pending = ""
     _clear_hover()
-    # The rig leaves the viewer with the session: it belongs to the animator's
-    # own scene, and leaving it here would draw it in their capture preview too.
-    preview.hide_target_rig()
-    # Finishing returns the viewer to the animation; bind pose stays available
-    # in the panel as an explicit choice.
-    owner.preview_rest = False
+    # The capture goes back to its own scene and the rig to its own pose: the
+    # animator's viewport is theirs again, exactly as they left it.
+    preview.hide_capture(owner)
+    preview.release_target_rig()
     refresh_colours(owner)
 
 
@@ -164,9 +163,15 @@ def refresh_colours(owner) -> None:
     if armature is None:
         if owner.mapping_active:
             owner.mapping_active = False
-            # No capture means no session; the rig must not outlive it.
-            preview.hide_target_rig()
+            # No capture means no session; nothing of the tool's may outlive it.
+            preview.hide_capture(owner)
+            preview.release_target_rig()
         return
+    if owner.mapping_active:
+        # A reload during a session replaces the armature: the new one has to be
+        # drawn where the clicks happen, or the session keeps mapping a skeleton
+        # the animator cannot see (S9).
+        preview.show_capture(owner)
     armature.data.show_bone_colors = True
     pending = owner.mapping_pending
     for bone in armature.data.bones:
@@ -466,7 +471,7 @@ def problem(owner) -> str:
     almost always one of these three.
     """
     if owner is None:
-        return "This window is not bound to a working scene"
+        return "No scene is available in this context"
     rig = getattr(owner, "target_rig", None)
     if rig is None:
         return "Pick a target rig first"
@@ -509,7 +514,7 @@ class AIMATION_OT_pick_target(bpy.types.Operator):
     def invoke(self, context, event):
         scene = props.tool_scene(context)
         if scene is None:
-            self.report({"WARNING"}, "This viewer window is not bound to a working scene")
+            self.report({"WARNING"}, "No scene is available in this context")
             return {"CANCELLED"}
         if not scene.mapping_pending:
             props.report(scene, "Click a capture bone first")
@@ -527,7 +532,7 @@ class AIMATION_OT_pick_target(bpy.types.Operator):
     def execute(self, context):
         scene = props.tool_scene(context)
         if scene is None:
-            self.report({"WARNING"}, "This viewer window is not bound to a working scene")
+            self.report({"WARNING"}, "No scene is available in this context")
             return {"CANCELLED"}
         bone = scene.mapping_pending
         if not bone:
@@ -566,17 +571,18 @@ class AIMATION_OT_pick_target(bpy.types.Operator):
 def _refusal(context) -> str | None:
     """Why the modal cannot own this click, or ``None`` when it can.
 
-    A modal only receives mouse events from the window it started in, and the
-    capture skeleton is not in the animator's viewport: starting the session
-    anywhere else would arm a picker that can never see its own clicks.
+    A modal only receives mouse events from the window it started in, and it
+    reads the ray out of a 3D view of that window, so it must start in a
+    viewport showing the scene the capture was linked into.
     """
     scene = props.tool_scene(context)
     if scene is None:
-        return "This viewer window is not bound to a working scene"
-    preview_scene = bpy.data.scenes.get(props.PREVIEW_SCENE)
+        return "No scene is available here to map bones in"
     window = getattr(context, "window", None)
-    if window is None or window.scene != preview_scene:
-        return "Start mapping from the 3D viewer: clicks in other windows never reach it"
+    if window is None:
+        return "Start mapping from a 3D viewport, not from a menu"
+    if getattr(window, "scene", None) != scene:
+        return "Start mapping from a 3D viewport of this scene"
     return None
 
 
@@ -674,11 +680,11 @@ class AIMATION_OT_map_bones(bpy.types.Operator):
             # A draw handler cannot ask Blender where the pointer is, so the
             # modal carries the position to the next redraw. PASS_THROUGH keeps
             # orbit, pan and zoom working while the label follows the pointer.
-            # The repaint is asked of the viewer window rather than of
+            # The repaint is asked of every 3D view rather than of
             # ``context.area``, because a modal's context area is not something
             # this can rely on being set.
             if _track_hover(scene, context.window, event.mouse_x, event.mouse_y):
-                preview.tag_viewer_redraw()
+                preview.tag_redraw()
             return {"PASS_THROUGH"}
         # Everything else (orbit, pan, zoom, the timeline) keeps working: the
         # animator navigates while mapping.
@@ -690,13 +696,13 @@ class AIMATION_OT_finish_mapping(bpy.types.Operator):
 
     bl_idname = "aimation.finish_mapping"
     bl_label = "Finish Mapping"
-    bl_description = "Stop mapping and return the viewer to the animation"
+    bl_description = "Stop mapping and give the viewport back"
     bl_options = {"REGISTER"}
 
     def execute(self, context):
         scene = props.tool_scene(context)
         if scene is None:
-            self.report({"WARNING"}, "This viewer window is not bound to a working scene")
+            self.report({"WARNING"}, "No scene is available in this context")
             return {"CANCELLED"}
         finish(scene)
         props.report(scene, f"Mapping finished ({len(scene.mapping_items)} linked)")
@@ -730,7 +736,7 @@ def _bone_under(
     ray = _ray(window, mouse_x, mouse_y)
     if ray is None:
         return None
-    origin, direction = ray
+    origin, direction = ray[0], ray[1]
     inverse = armature.matrix_world.inverted()
     local_origin = inverse @ origin
     local_direction = inverse.to_3x3() @ direction
@@ -760,7 +766,12 @@ def _pick_hit(segments, origin, direction):
 
 
 def _ray(window, mouse_x: float, mouse_y: float):
-    """The click ray in world space, from the viewport under the mouse."""
+    """The click ray in world space, from the viewport under the mouse.
+
+    Returns ``(origin, direction, region)``: the region is what tells the hover
+    overlay which 3D view the pointer is in, since the draw handler runs for
+    every one of them.
+    """
     if window is None or window.screen is None:
         return None
     for area in window.screen.areas:
@@ -777,7 +788,7 @@ def _ray(window, mouse_x: float, mouse_y: float):
             coordinate = _region_local(region, mouse_x, mouse_y)
             origin = view3d_utils.region_2d_to_origin_3d(region, region_3d, coordinate)
             direction = view3d_utils.region_2d_to_vector_3d(region, region_3d, coordinate)
-            return origin, direction
+            return origin, direction, region
     return None
 
 
@@ -843,7 +854,7 @@ def _visible_bones(armature):
 
 
 def _hover_at(owner, window, mouse_x: float, mouse_y: float):
-    """``(label, world point)`` for the bone under the pointer, or ``None``.
+    """``(label, world point, region)`` for the bone under the pointer, or ``None``.
 
     Both armatures share one world-space ray. Pick the closest candidate rather
     than returning the first one within its own radius: the capture and rig can
@@ -853,7 +864,7 @@ def _hover_at(owner, window, mouse_x: float, mouse_y: float):
     ray = _ray(window, mouse_x, mouse_y)
     if ray is None:
         return None
-    origin, direction = ray
+    origin, direction, region = ray
     candidates = [preview.source_armature()]
     rig = getattr(owner, "target_rig", None)
     if rig is not None and getattr(rig, "type", "") == "ARMATURE":
@@ -889,7 +900,9 @@ def _hover_at(owner, window, mouse_x: float, mouse_y: float):
             _hover_text(armature, bone_name),
             transform @ middle,
         )
-    return None if closest is None else (closest[1], closest[2])
+    if closest is None:
+        return None
+    return closest[1], closest[2], region
 
 
 def _track_hover(owner, window, mouse_x: float, mouse_y: float) -> bool:
@@ -901,9 +914,11 @@ def _track_hover(owner, window, mouse_x: float, mouse_y: float) -> bool:
     hover = _hover_at(owner, window, mouse_x, mouse_y)
     label = "" if hover is None else hover[0]
     point = None if hover is None else hover[1]
-    changed = label != _HOVER["label"]
+    region = None if hover is None else hover[2]
+    changed = label != _HOVER["label"] or region is not _HOVER["region"]
     _HOVER["label"] = label
     _HOVER["point"] = point
+    _HOVER["region"] = None if region is None else region.as_pointer()
     return changed
 
 
@@ -915,27 +930,31 @@ def _clear_hover() -> None:
     """
     _HOVER["label"] = ""
     _HOVER["point"] = None
-    preview.tag_viewer_redraw()
+    _HOVER["region"] = None
+    preview.tag_redraw()
 
 
 def _hover_region():
     """The ``(region, region_3d)`` to paint into, or ``None``.
 
     ``draw_handler_add`` installs on the space *type*, so this callback runs for
-    every 3D view of every window on every redraw — the animator's own viewport
-    included. Measured on 5.2.3: inside a handler ``bpy.context`` does describe
-    the area and window being drawn, and both differ from draw to draw, so the
-    label can be kept where it belongs — beside the capture.
+    every 3D view of every window on every redraw. Measured on 5.2.3: inside a
+    handler ``bpy.context`` does describe the area and window being drawn, and
+    both differ from draw to draw — so the label is painted only into the region
+    the modal last measured the pointer in, which is the viewport the animator
+    is actually working in.
     """
-    window = preview.viewer_window()
-    if window is None:
+    pointer = _HOVER["region"]
+    if pointer is None:
         return None
     context = bpy.context
-    if getattr(context, "window", None) != window:
-        return None
     region = getattr(context, "region", None)
+    if region is None or region.type != "WINDOW":
+        return None
+    if region.as_pointer() != pointer:
+        return None
     region_3d = getattr(getattr(context, "space_data", None), "region_3d", None)
-    if region is None or region.type != "WINDOW" or region_3d is None:
+    if region_3d is None:
         return None
     return region, region_3d
 
@@ -1032,7 +1051,7 @@ class AIMATION_OT_edit_mapping(bpy.types.Operator):
     def invoke(self, context, _event):
         scene = props.tool_scene(context)
         if scene is None:
-            self.report({"WARNING"}, "This viewer window is not bound to a working scene")
+            self.report({"WARNING"}, "No scene is available in this context")
             return {"CANCELLED"}
         if scene.mapping_active:
             props.report(scene, "Finish mapping before editing table rows")
@@ -1066,7 +1085,7 @@ class AIMATION_OT_edit_mapping(bpy.types.Operator):
     def execute(self, context):
         scene = props.tool_scene(context)
         if scene is None:
-            self.report({"WARNING"}, "This viewer window is not bound to a working scene")
+            self.report({"WARNING"}, "No scene is available in this context")
             return {"CANCELLED"}
         if scene.mapping_active:
             props.report(scene, "Finish mapping before editing table rows")
@@ -1126,7 +1145,7 @@ class AIMATION_OT_remove_mapping(bpy.types.Operator):
     def execute(self, context):
         scene = props.tool_scene(context)
         if scene is None:
-            self.report({"WARNING"}, "This viewer window is not bound to a working scene")
+            self.report({"WARNING"}, "No scene is available in this context")
             return {"CANCELLED"}
         if scene.mapping_active:
             props.report(scene, "Finish mapping before removing table rows")
@@ -1159,7 +1178,7 @@ def register() -> None:
         bpy.utils.register_class(operator)
     # Installed once for the space type, and inert until a mapping session puts
     # a label in ``_HOVER``: the handler leaves on its first line when the state
-    # is empty, and paints only inside the viewer window when it is not.
+    # is empty, and otherwise paints in the one viewport the modal measured.
     if _HOVER_HANDLE is None:
         _HOVER_HANDLE = bpy.types.SpaceView3D.draw_handler_add(
             _draw_hover, (), "WINDOW", "POST_PIXEL"
