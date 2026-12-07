@@ -78,9 +78,15 @@ def test_header_and_global_settings(sample_state: TimelineState) -> None:
     ("fps", "time_mode"),
     [
         (24.0, 11),
+        (25.0, 10),
         (30.0, 6),
+        (48.0, 5),
+        (60.0, 3),
         (27.5, 0),
         (23.976, 0),
+        (23.98, 0),
+        (29.97, 0),
+        (59.94, 0),
     ],
 )
 def test_a_near_match_rate_writes_custom_time_mode(

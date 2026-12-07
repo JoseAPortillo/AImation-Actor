@@ -2420,6 +2420,35 @@ def main() -> None:
         missing_message,
     )
 
+    # A destination that cannot be written must refuse by name and leave no
+    # partial file: a directory, a wrong suffix, or no path at all (S9).
+    directory_destination = folder / "a_directory.fbx"
+    directory_destination.mkdir()
+    directory_ok, directory_message = export_module.export_fbx(
+        scene, directory_destination
+    )
+    check(
+        "Export FBX refuses a destination that is a directory, without a partial file",
+        not directory_ok
+        and directory_destination.is_dir()
+        and not list(folder.glob(".a_directory.*.fbx")),
+        directory_message,
+    )
+    suffix_ok, suffix_message = export_module.export_fbx(scene, folder / "out.txt")
+    check(
+        "Export FBX refuses a non-FBX suffix instead of writing it",
+        not suffix_ok
+        and not (folder / "out.txt").exists()
+        and not (folder / "out.fbx").exists(),
+        suffix_message,
+    )
+    empty_ok, empty_message = export_module.export_fbx(scene, "")
+    check(
+        "Export FBX refuses an empty destination by name",
+        not empty_ok and "output path" in empty_message.lower(),
+        empty_message,
+    )
+
     # ---------------------------------------------------------------- #
     # S8: a fractional frame rate must survive the round trip
     # ---------------------------------------------------------------- #
@@ -2454,7 +2483,11 @@ def main() -> None:
         )
         check(
             f"a {rate} fps capture reports its own frame rate",
-            reimported is not None and abs(reimported.fps - rate) <= 1e-6,
+            # The bridge rounds its report to six decimals on top of a float32
+            # ``fps_base`` quotient (measured ~4e-7 relative), so the 6-decimal
+            # grid plus that noise is the real budget: 1e-6 sits on the knife
+            # edge and can fail on rounding alone.
+            reimported is not None and abs(reimported.fps - rate) <= 1e-5,
             rate_detail if reimported is None else f"{reimported.fps} != {rate}",
         )
         if reimported is not None:
@@ -2654,28 +2687,32 @@ print("STAGED_SHARED_WRITER_OK")
     # capture puts authored frame 2 on 2.036364. The action is stepped, so
     # sampling frame 2 would read the *previous* key's pose — a whole key of
     # error. The import has to divide that scale back out.
-    authored_fractional = write_capture(
-        folder / "rate_take.fbx",
-        frames=(2, 9, 23),
-        angles=(10.0, 45.0, 120.0),
-        fps=27.5,
-    )
-    props.refresh_captures(scene, bpy.context)
-    fractional_names = [item.name for item in scene.capture_items]
-    check(
-        "a fractional capture joins the list",
-        "rate_take.fbx" in fractional_names,
-        str(fractional_names),
-    )
-    if "rate_take.fbx" in fractional_names:
-        scene.capture_index = fractional_names.index("rate_take.fbx")
+    for fractional_rate in (27.5, 23.976):
+        fractional_name = f"rate_take_{fractional_rate}.fbx"
+        authored_fractional = write_capture(
+            folder / fractional_name,
+            frames=(2, 9, 23),
+            angles=(10.0, 45.0, 120.0),
+            fps=fractional_rate,
+        )
+        props.refresh_captures(scene, bpy.context)
+        fractional_names = [item.name for item in scene.capture_items]
+        check(
+            f"a {fractional_rate} fps capture joins the list",
+            fractional_name in fractional_names,
+            str(fractional_names),
+        )
+        if fractional_name not in fractional_names:
+            continue
+
+        scene.capture_index = fractional_names.index(fractional_name)
         preview._deferred_load()
         fractional = preview.source_armature()
         fractional_action = (
             None if fractional is None else fractional.animation_data.action
         )
         check(
-            "a 27.5 fps capture is imported on its authored frames",
+            f"a {fractional_rate} fps capture is imported on its authored frames",
             fractional_action is not None
             and key_positions(fractional_action) == [2.0, 9.0, 23.0],
             str(
@@ -2690,8 +2727,9 @@ print("STAGED_SHARED_WRITER_OK")
             else capture_scene.render.fps / (capture_scene.render.fps_base or 1.0)
         )
         check(
-            "the capture's own scene plays at the capture's rate",
-            capture_rate is not None and abs(capture_rate - 27.5) <= 1e-6,
+            f"the {fractional_rate} fps capture scene plays at its authored rate",
+            capture_rate is not None
+            and abs(capture_rate - fractional_rate) <= 1e-5,
             str(capture_rate),
         )
         if fractional_action is not None:
@@ -2708,14 +2746,14 @@ print("STAGED_SHARED_WRITER_OK")
                 for angle in (10.0, 45.0, 120.0)
             )
             check(
-                "a 27.5 fps capture steps through the authored poses, not the previous key",
+                f"a {fractional_rate} fps capture uses its authored poses",
                 measured == expected,
                 f"{measured} != {expected}",
             )
 
-        # The acceptance the verifier could not run: a full `Export FBX` at a
-        # fractional rate. The capture is on its authored frames now, so the
-        # forward bake, the return bake and the export must all keep them.
+        # Check both fractional paths end to end through the return bake, shared
+        # writer, and application bridge; 23.976 specifically exercises the
+        # custom-TimeMode case end to end.
         scene.target_rig = mirror
         scene.mapping_items.clear()
         mapping.link(scene, "Main", "BONE", mirror.name, "Main")
@@ -2723,43 +2761,45 @@ print("STAGED_SHARED_WRITER_OK")
         mapping.link(scene, "L_Ankle", "BONE", mirror.name, "L_Ankle")
         forward_ok, forward_message = transpose.bake(scene)
         check(
-            "a fractional capture bakes onto the rig at its authored frames",
+            f"a {fractional_rate} fps capture bakes at its authored frames",
             forward_ok and transpose.keyed_frames(mirror) == (2, 9, 23),
             f"{forward_message} "
             + str(None if not forward_ok else transpose.keyed_frames(mirror)),
         )
         returned_ok, returned_message = returnbake.bake(scene)
         check(
-            "a fractional capture returns to the production skeleton",
+            f"a {fractional_rate} fps capture returns to the production skeleton",
             returned_ok,
             returned_message,
         )
-        fractional_export = folder / "rate_take_refined.fbx"
+        fractional_export = folder / f"rate_take_{fractional_rate}_refined.fbx"
         exported_ok, exported_message = export_module.export_fbx(
             scene, fractional_export
         )
         check(
-            "Export FBX writes a fractional capture",
+            f"Export FBX writes a {fractional_rate} fps capture",
             exported_ok and fractional_export.is_file(),
             exported_message,
         )
         exported_state, exported_detail = (
             app_bridge_state(
-                fractional_export, folder / "rate_take_refined_payload.json"
+                fractional_export,
+                folder / f"rate_take_{fractional_rate}_refined_payload.json",
             )
             if exported_ok
             else (None, "")
         )
         check(
-            "an exported fractional capture re-imports at its authored frames",
+            f"a {fractional_rate} fps export re-imports at its authored frames",
             exported_state is not None and exported_state.frames() == (2, 9, 23),
             exported_detail
             if exported_state is None
             else str(exported_state.frames()),
         )
         check(
-            "an exported fractional capture keeps its frame rate",
-            exported_state is not None and abs(exported_state.fps - 27.5) <= 1e-6,
+            f"a {fractional_rate} fps export keeps its frame rate",
+            exported_state is not None
+            and abs(exported_state.fps - fractional_rate) <= 1e-5,
             "" if exported_state is None else str(exported_state.fps),
         )
         if exported_state is not None:
@@ -2767,7 +2807,7 @@ print("STAGED_SHARED_WRITER_OK")
                 authored_fractional, exported_state
             )
             check(
-                "an exported fractional capture keeps its domain poses",
+                f"a {fractional_rate} fps export keeps its domain poses",
                 export_translation <= 1e-3 and export_rotation <= 5e-4,
                 f"translation={export_translation} cm, quaternion={export_rotation}",
             )

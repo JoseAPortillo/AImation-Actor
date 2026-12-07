@@ -67,7 +67,12 @@ def test_staging_never_bundles_bytecode(tmp_path):
     cache = addon / "__pycache__"
     cache.mkdir()
     (cache / "transpose.cpython-314.pyc").write_bytes(b"stale")
+    nested = addon / "nested" / "__pycache__"
+    nested.mkdir(parents=True)
+    (nested / "preview.cpython-314.pyc").write_bytes(b"stale")
+    (addon / "nested" / "loose.pyc").write_bytes(b"stale")
     (addon / "stale.pyo").write_bytes(b"stale")
+    (addon / "UPPER.PYC").write_bytes(b"stale")
     for relative in SHARED_WRITER_FILES:
         path = project / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -79,7 +84,7 @@ def test_staging_never_bundles_bytecode(tmp_path):
     staged_bytecode = [
         path.relative_to(destination).as_posix()
         for path in destination.rglob("*")
-        if path.suffix in {".pyc", ".pyo"} or "__pycache__" in path.parts
+        if path.suffix.lower() in {".pyc", ".pyo"} or "__pycache__" in path.parts
     ]
     assert staged_bytecode == []
 

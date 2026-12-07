@@ -33,10 +33,12 @@ _SHARED_FILES = (
 
 
 def _ignore_bytecode(directory: str, names: list[str]) -> set[str]:
+    # Case-insensitive: a ``.PYC`` is bytecode on every filesystem Windows and
+    # Blender run on, and the suffix test must not depend on how it was spelled.
     return {
         name
         for name in names
-        if name == "__pycache__" or name.endswith((".pyc", ".pyo"))
+        if name == "__pycache__" or name.lower().endswith((".pyc", ".pyo"))
     }
 
 
