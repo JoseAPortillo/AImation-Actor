@@ -105,6 +105,20 @@ def _time(frame: int, fps: float) -> int:
     return round(frame / fps * KTIME)
 
 
+def _time_mode_for_fps(fps: float) -> int:
+    """The FBX ``TimeMode`` for ``fps``; custom mode for a non-standard rate.
+
+    Blender treats a standard ``TimeMode`` as authoritative over
+    ``CustomFrameRate``: measured on 5.2.3, a 23.976 capture written with
+    ``TimeMode`` 24 imports as exactly 24.0 fps and every key lands on a
+    subframe. Only an exact standard rate may claim its standard mode.
+    """
+    for standard_fps, time_mode in _TIME_MODE_BY_FPS.items():
+        if fps == standard_fps:
+            return time_mode
+    return 0
+
+
 def _reject_duplicate_frames(frames: Sequence[int]) -> None:
     """A timeline carries at most one key per frame; duplicates are an error."""
     duplicates = sorted(frame for frame, count in Counter(frames).items() if count > 1)
@@ -217,7 +231,7 @@ def _global_settings(fps: float, frame_start: int, frame_end: int) -> FBXNode:
         _p("AmbientColor", "ColorRGB", "Color", "", float64(0.0), float64(0.0), float64(0.0)),
         _p("DefaultCamera", "KString", "", "", string("Producer Perspective")),
     )
-    enum("TimeMode", _TIME_MODE_BY_FPS.get(int(round(fps)), 0))
+    enum("TimeMode", _time_mode_for_fps(fps))
     enum("TimeProtocol", 2)
     enum("SnapOnFrameMode", 0)
     ktime("TimeSpanStart", _time(frame_start, fps))

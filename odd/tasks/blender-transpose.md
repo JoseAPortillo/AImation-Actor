@@ -210,7 +210,7 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
 | T2 | S1, S9 | inline | done | `964f8ea` + `3973574` + `2a719b7` (PR #9) — Viewer controls moved into the tool panel, the viewer window's own timeline plays/scrubs the capture, `Import Capture` single-file, capture-list `Remove`. Also `dccef35` (viewer animates, panel reachable from it) and `da89a8b` (legacy importer + `automatic_bone_orientation`). The timer clock, play button, frame slider and maximize toggle were removed by user decision (L14). RED/GREEN: `clock.frame_at` tests (advance, truncate, wrap, non-zero range start, no rate, empty and single-frame ranges); smoke checks the frame range/rate binding, the working scene restored to 24 fps / 1-250 / frame 7 after an import, and that removing a row never schedules a load of the row the clamp lands on. The window itself is a manual check. |
 | T3 | S4, S7 | inline | in progress | `a87a8a1` (PR #9), `00bea55`, `b044320`, `16a0333`, `94119fa` — Existing click-to-map surface, rig-in-viewer, picker and hover fixes; prior interactive popup/hover defects are now resolved (L26-L31). **Expanded by L32:** direct source-click then Ctrl-click target selection; editable target/source/mode columns; Add/Remove mapping rows. Route remains inline: one behavior sharing the existing mapping model, modal and UIList, with no Writer trigger. Built in `18fa2c8` (L32): smoke 165 -> 182 checks green, full pytest exit 0, `ruff check .` clean, installed-GUI probe green; assess `medium` / `under_budget`. **Rebuilt by L33:** the sidebar panel was broken by `ui_units_x`; the table is now sized for the real 280 px region, the mode is a click cell, the list grows with its rows, and `tests/test_blender_addon_layout.py` bans forced item widths — smoke 182 -> 185, pytest and ruff green; the animator confirmed the panel in the real sidebar (L33 g). Pending: the animator's interactive confirmation of the mapping gestures, the three table cells and `Add`/`Remove`. |
 | T4 | S5, S6 | inline | done | `513ab00` — see L23. Transpose bake: `retarget.py` (pure: rest offset `O`, `T = S·O`, `S = T·O⁻¹`, per-link modes, `keyed_frames`), `tests/test_blender_addon_retarget.py` (21 cases green), `transpose.py` (`problem`, `keyed_frames`, `bake`, `AIMATION_OT_transpose`), `MappingItem.mode` + `scene.mapping_index`, `mapping.link` mode preset with `_carries_ik`, `resolves` made public, `AIMATION_UL_links` + the Transpose box. Route evidence: one understood unit, no Writer trigger reason; the math was settled by six throwaway bpy probes recorded in L22. RED/GREEN: smoke 103 -> 143 checks, mutation-tested (6 of 9 caught, the 3 that survived and why in L23), full pytest 526 green, `ruff check .` clean. Pending: the animator's interactive retest after the install sync. Follow-up `8e8e593` (L24): the independent verifier's blocker — a failed bake left the half-built action behind — plus axis-angle restore; smoke 143 -> 149 checks, retarget cases 21 -> 23. |
-| T5 | S8 | inline | in progress | `351700a` (initial bake) + `b54ad80` (return-bake correction) + `265158b` (direct shared-writer export checkpoint) — see L36-L39. The 30 fps bridge round-trip and extension package pass; fractional-FPS domain round-trips remain blocked. Continue with the targeted timing fix and verifier recheck before closing T5. |
+| T5 | S8 | inline | in progress | `351700a` (initial bake) + `b54ad80` (return-bake correction) + `265158b` (direct shared-writer export checkpoint) — see L36-L40. The 30 fps bridge round-trip and the extension package pass, and the fractional-rate timing is corrected in the writer, the read bridge and the add-on import (smoke 239 checks, pytest 578, ruff clean, verifier's remaining probes added). Pending before closing T5: a full `Export FBX` at 27.5/23.976, the verifier's targeted recheck of the S8 blockers, and the extension re-install. |
 | T6 | S1 | inline | done | this work unit - **L34: the isolated viewer window removed.** `preview.py` keeps the capture scene and gains `show_capture`/`hide_capture`/`hold_target_rig`/`release_target_rig`/`tag_redraw`; `open_window`, `viewer_window`, `_shares_layout`, `_configure_viewports`, `frame_viewer`, `_frame_objects`, `_extent_points`, `AIMATION_OT_open_viewer` and the panel's viewer box are gone, as are `preview_frame`/`preview_rest`/`preview_owner`, their RNA callbacks, `props.owner_of` and the `frame_change_pre` handler; `PREVIEW_SCENE` -> `CAPTURE_SCENE`. `transpose.bake` lost its `_restore`/`rest_was` no-op (the capture is never in `REST` after `hide_capture`). Route inline: one understood change inside the existing mapping model, no Writer trigger. RED/GREEN: smoke 185 -> 184 checks; full pytest green; `ruff check .` clean. `14d7b11`; assess `medium` / `under_budget`. |
 | T7 | S4, S9 | inline | done | this work unit - **L35: a Ctrl-click that links nothing says why.** `picking.nearest_segment` (pure, pytest-covered) answers "closest bone and how far"; `mapping._pick_threshold` became the one definition of the click radius, shared by the pick and by the message, so the number in the panel is the number the pick compared against; `_miss_reason` replaced the single sentence every failure printed with four separate causes, and the normal-click miss stopped telling the animator to Ctrl-click. Route inline: one behaviour on the existing modal, no Writer trigger. RED/GREEN: the new smoke block drives the real `_bone_under` -> `_pick` -> `picking` chain against an armature with a world transform (the old block stubbed `_bone_under`, so the geometry was never exercised); against the previous `mapping.py` both message checks fail with the exact text the animator reported. Smoke 184 -> 187 checks; full pytest green; `ruff check .` clean. `5fb1140`; assess `medium` / `under_budget` over the open slice from `f0c6768`, so no review was due and none was started. |
 
@@ -1679,3 +1679,46 @@ as partial; the fractional-rate blocker is not fixed in this session.**
   provider-issued review transition and consent. The add-on is installed, but
   Blender should not be restarted for the fractional-rate acceptance test until
   that correction is made.
+
+L40 (2026-12-01, user instruction verbatim: *"vamos con la corrección de
+subframe primero"*) — **the fractional-rate blocker is corrected and pinned by
+tests; an end-to-end `Export FBX` at a fractional rate stays unproven.**
+  (a) **Measured cause (Blender 5.2.3).** The FBX importer converts authored
+  times back to frames with the *integer* `render.fps` and stores the scale in
+  `fps_base`: a 27.5 fps capture imports with `fps=28`,
+  `fps_base=1.0181818` and puts authored frames 2/9/23 on
+  2.036364/9.163636/23.418182. Because the capture action is stepped, sampling
+  integer frame 9 returns the *previous* key's pose — measured in the smoke as
+  `w=0.99619` (the 10° key) where the 45° key belongs. A 23.976 capture written
+  with `TimeMode` 24 is worse: the importer reads 24.0 fps and every key scales
+  by 24/23.976.
+  (b) **Writer (`fbx/document.py`).** `_time_mode_for_fps` claims a standard
+  `TimeMode` only for an exact standard rate, so 23.976 now writes mode 0 with
+  `CustomFrameRate=23.976`. RED: `test_a_near_match_rate_writes_custom_time_mode
+  [23.976-0]` observed 11 while the other three cases passed; green after.
+  (c) **Bridge (`fbx/blender_import.py`).** `_keyed_positions` keeps the exact
+  keyed positions, `_source_frame` divides `fps_base` back out to recover the
+  authored frame, and `scene.frame_set(floor, subframe=…)` samples the authored
+  instant instead of a rounded neighbour. The reported rate is rounded to six
+  decimals so the float32 `fps_base` noise (27.5000004) never reaches
+  `CustomFrameRate`.
+  (d) **Add-on (`preview.py`).** `_import` returns the importer's `fps_base`;
+  `rescale_keys` divides every key (and its handles) by it and snaps to the
+  authored integer; `_publish` sets `fps_base = render.fps / capture_fps` so the
+  capture's private scene plays at the authored rate and `capture_fps` is
+  rounded to six decimals. RED: with `rescale_keys` disabled the smoke reported
+  positions `[2.036364, 9.163636, 23.418182]` and the previous-key poses.
+  (e) **Evidence.** Blender smoke 227 -> **245 checks green** (six fractional
+  bridge checks, four add-on import checks, four full fractional-export checks —
+  capture -> forward bake -> return bake -> `Export FBX` -> bridge re-import with
+  the same frames, rate and domain poses — plus the verifier's remaining probes:
+  `Export FBX` replaces an existing file and leaves its folder untouched, and
+  names a missing output folder instead of creating one);
+  `tests/test_fbx_document.py` gained four parameterized cases;
+  `tests/test_blender_addon_package.py` gained `test_staging_never_bundles_bytecode`
+  (RED observed with `_ignore_bytecode` neutered: 2 failures); full pytest
+  **578 passed**; `ruff check .` clean. The 30 fps round trip is unchanged.
+  (f) **Risk: item 1 and item 3** — the written FBX now differs for a
+  near-match rate (`TimeMode`/`CustomFrameRate`), and that file is the contract
+  Maya/Blender read. Still unproven: the independent verifier's targeted recheck
+  of the S8 blockers and the extension re-install.

@@ -243,7 +243,7 @@ def load_capture(owner, name: str, directory: str) -> tuple[bool, str]:
         return False, f"Capture not found: {name}"
 
     try:
-        created, fps = _import(path)
+        created, fps, frame_scale = _import(path)
     except RuntimeError as error:
         return False, f"{name} could not be imported: {error}"
 
@@ -275,9 +275,45 @@ def load_capture(owner, name: str, directory: str) -> tuple[bool, str]:
 
     _mark(source)
     make_stepped(action)
+    rescale_keys(action, frame_scale)
     _publish(owner, action, fps)
     owner.capture_loaded = name
     return True, f"Loaded {name} ({len(source.data.bones)} bones)"
+
+
+def rescale_keys(action, scale: float) -> int:
+    """Put the imported keys back on the frames that authored them.
+
+    Blender converts FBX times with the *integer* ``render.fps``: a 27.5 fps
+    capture stores ``render.fps = 28`` and ``fps_base = 28 / 27.5``, so authored
+    frame 2 lands on 2.036364. The action is stepped (``make_stepped``), so
+    sampling frame 2 would read the *previous* key's pose — a whole key of error,
+    not a rounding one. Dividing the positions by the scale the importer reported
+    puts every key back where the animator authored it, which is the frame the
+    tool bakes, exports, and shows.
+
+    Returns how many keys were moved.
+    """
+    if scale <= 0.0 or abs(scale - 1.0) <= 1e-9:
+        return 0
+    moved = 0
+    for layer in action.layers:
+        for strip in layer.strips:
+            for slot in action.slots:
+                bag = strip.channelbag(slot)
+                if bag is None:
+                    continue
+                for fcurve in bag.fcurves:
+                    for point in fcurve.keyframe_points:
+                        point.co[0] /= scale
+                        point.handle_left[0] /= scale
+                        point.handle_right[0] /= scale
+                        authored = point.co[0]
+                        if abs(authored - round(authored)) <= 1e-3:
+                            point.co[0] = round(authored)
+                        moved += 1
+                    fcurve.update()
+    return moved
 
 
 def make_stepped(action) -> int:
@@ -306,7 +342,7 @@ def make_stepped(action) -> int:
     return len(points)
 
 
-def _import(path: Path) -> tuple[list[bpy.types.Object], float]:
+def _import(path: Path) -> tuple[list[bpy.types.Object], float, float]:
     """Import one capture through the legacy FBX importer, then move it.
 
     ``bpy.ops.import_scene.fbx`` IS the legacy importer in Blender 5.2: the new
@@ -330,7 +366,9 @@ def _import(path: Path) -> tuple[list[bpy.types.Object], float]:
     The importer rewrites the importing scene's frame rate from the file's
     ``GlobalSettings``/``CustomFrameRate`` — that value *is* the capture's frame
     rate, so it is read before the snapshot is restored, and the animator's
-    scene is left exactly as it was.
+    scene is left exactly as it was. ``fps_base`` is returned with it: that is
+    the factor the importer multiplied every authored frame by, and the keys have
+    to be divided by it to land on their authored frames again.
 
     A failure removes everything the attempt created, so a half-built state is
     never left behind (S9) — the animator's scene is the scene the import would
@@ -349,6 +387,7 @@ def _import(path: Path) -> tuple[list[bpy.types.Object], float]:
             automatic_bone_orientation=True,
         )
         fps = working.render.fps / (working.render.fps_base or 1.0)
+        frame_scale = working.render.fps_base or 1.0
     except RuntimeError:
         _discard(before, actions_before)
         raise
@@ -359,7 +398,7 @@ def _import(path: Path) -> tuple[list[bpy.types.Object], float]:
         raise RuntimeError("the FBX importer refused the file")
     created = _created_since(before)
     _move_to(created, scene)
-    return created, fps
+    return created, fps, frame_scale
 
 
 def _created_since(before: set[int]) -> list[bpy.types.Object]:
@@ -449,11 +488,14 @@ def _publish(owner, action, fps: float) -> None:
     first, last = int(round(start)), int(round(end))
     owner.capture_first = first
     owner.capture_last = last
-    owner.capture_fps = float(fps if fps > 0.0 else 24.0)
-    # Whole-number rates only: the capture scene is sampled by frame index, and
-    # the exact value stays in ``capture_fps`` (a 23.976 capture reads 23.976).
+    owner.capture_fps = round(float(fps if fps > 0.0 else 24.0), 6)
+    # ``render.fps`` is an integer, so the exact rate lives in ``fps_base``: the
+    # keys are on their authored frames now, and 28/27.5 makes the capture's own
+    # scene play at the 27.5 fps it was authored at. The rate itself is rounded
+    # to six decimals because ``fps_base`` is stored as float32 (27.5 reads back
+    # as 27.5000004, and a re-export would write that noise as CustomFrameRate).
     scene.render.fps = max(int(round(owner.capture_fps)), 1)
-    scene.render.fps_base = 1.0
+    scene.render.fps_base = scene.render.fps / owner.capture_fps
     scene.frame_start = first
     scene.frame_end = max(last, first)
     scene.frame_set(first)

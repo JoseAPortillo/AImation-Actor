@@ -27,6 +27,7 @@ rotations (``q`` is absolute, i.e. it already includes the bind orientation).
 from __future__ import annotations
 
 import json
+import math
 import sys
 
 import bpy
@@ -70,15 +71,36 @@ def _iter_fcurves(action):
                 yield from channelbag.fcurves
 
 
-def _keyed_frames(armature) -> list[int]:
+def _keyed_positions(armature) -> list[float]:
+    """The distinct frame positions that carry a key, in file order.
+
+    FBX times are authored as ``frame / fps``, but Blender converts them back
+    with the *integer* ``render.fps``: at 27.5 fps it stores ``render.fps = 28``
+    and ``fps_base = 28 / 27.5``, so authored frame 2 lands on 2.036364. Rounding
+    those positions samples a linearly interpolated pose instead of the authored
+    one — the importer never reads the stepped tangent flags — so the positions
+    are kept exact and sampled with :meth:`~bpy.types.Scene.frame_set`'s
+    subframe argument.
+    """
     animation_data = armature.animation_data
     if animation_data is None or animation_data.action is None:
         return []
-    frames: set[int] = set()
+    positions: set[float] = set()
     for fcurve in _iter_fcurves(animation_data.action):
         for point in fcurve.keyframe_points:
-            frames.add(round(point.co[0]))
-    return sorted(frames)
+            positions.add(round(point.co[0], 6))
+    return sorted(positions)
+
+
+def _source_frame(position: float, fps_base: float) -> int:
+    """The integer frame that authored a Blender frame ``position``.
+
+    ``fps_base`` is exactly the scale Blender applied (``render.fps`` divided by
+    the file's rate), so dividing it back out recovers the authored frame. A
+    scene whose rate is an integer has ``fps_base == 1`` and the position is
+    already the authored frame.
+    """
+    return round(position / fps_base) if fps_base else round(position)
 
 
 def _snapshot(armature) -> dict[str, dict[str, list[float]]]:
@@ -106,7 +128,11 @@ def main(input_path: str, output_path: str) -> None:
     scene = bpy.context.scene
 
     payload = {
-        "fps": scene.render.fps / scene.render.fps_base,
+        # ``fps_base`` is stored as float32, so the division carries ~1e-7 of
+        # noise (27.5 reads back as 27.5000004). Six decimals is far finer than
+        # any real rate and keeps a re-export from writing a noisy
+        # ``CustomFrameRate``.
+        "fps": round(scene.render.fps / scene.render.fps_base, 6),
         "frame_start": scene.frame_start,
         "frame_end": scene.frame_end,
         "world_quaternion": _quat(world.to_quaternion()),
@@ -125,9 +151,13 @@ def main(input_path: str, output_path: str) -> None:
             }
         )
 
-    for frame in _keyed_frames(armature):
-        scene.frame_set(frame)
-        payload["keyframes"].append({"frame": frame, "bones": _snapshot(armature)})
+    fps_base = scene.render.fps_base
+    for position in _keyed_positions(armature):
+        whole = math.floor(position)
+        scene.frame_set(int(whole), subframe=position - whole)
+        payload["keyframes"].append(
+            {"frame": _source_frame(position, fps_base), "bones": _snapshot(armature)}
+        )
 
     with open(output_path, "w", encoding="utf-8") as handle:
         json.dump(payload, handle)

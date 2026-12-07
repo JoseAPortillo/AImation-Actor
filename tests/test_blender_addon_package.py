@@ -44,6 +44,46 @@ def test_extension_staging_bundles_the_canonical_writer_and_bridge(tmp_path):
     assert not list(destination.rglob("__pycache__"))
 
 
+def test_staging_never_bundles_bytecode(tmp_path):
+    """A stray ``__pycache__`` in the source tree must not reach the extension.
+
+    Blender loads whatever Python it finds in the extension folder, so a stale
+    ``.pyc`` beside a shared module could shadow the exact source the packager
+    promises to bundle.
+    """
+    assert PACKAGE_SCRIPT.is_file(), "the extension packager is missing"
+    spec = importlib.util.spec_from_file_location(
+        "package_extension_bytecode", PACKAGE_SCRIPT
+    )
+    assert spec is not None and spec.loader is not None
+    package_extension = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(package_extension)
+
+    project = tmp_path / "bytecode-project"
+    addon = project / "blender_addon" / "aimation_transpose"
+    addon.mkdir(parents=True)
+    (addon / "blender_manifest.toml").write_text('id = "aimation_transpose"\n')
+    (addon / "transpose.py").write_text("# addon module\n")
+    cache = addon / "__pycache__"
+    cache.mkdir()
+    (cache / "transpose.cpython-314.pyc").write_bytes(b"stale")
+    (addon / "stale.pyo").write_bytes(b"stale")
+    for relative in SHARED_WRITER_FILES:
+        path = project / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# staged fixture\n")
+
+    destination = tmp_path / "bytecode-extension"
+    package_extension.stage_extension(project, destination)
+
+    staged_bytecode = [
+        path.relative_to(destination).as_posix()
+        for path in destination.rglob("*")
+        if path.suffix in {".pyc", ".pyo"} or "__pycache__" in path.parts
+    ]
+    assert staged_bytecode == []
+
+
 def test_staging_failure_leaves_no_partial_extension(tmp_path):
     assert PACKAGE_SCRIPT.is_file(), "the extension packager is missing"
     spec = importlib.util.spec_from_file_location("package_extension_failure", PACKAGE_SCRIPT)

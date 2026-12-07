@@ -111,7 +111,8 @@ def write_capture(
     extra_bone: str | None = None,
     angles: tuple[float, ...] | None = None,
     offsets: tuple[dict[str, Vector3], ...] | None = None,
-) -> None:
+    fps: float = 30.0,
+) -> TimelineState:
     """Write one sparse capture with the application's writer.
 
     ``angles`` gives each key an X-axis spin. Without it every key is identity and
@@ -121,6 +122,12 @@ def write_capture(
     ``offsets`` gives each key a translation per joint, on top of the bind offset.
     Without it every joint sits exactly on its rest position and the file cannot
     show a deleted translation channel — the same blind spot, one axis over.
+
+    ``fps`` is the authored rate: a fractional one makes Blender place the keys
+    on subframes, which is the only way to prove the bridge samples them exactly.
+
+    Returns the authored state so a check can compare the bridge's domain output
+    against what the writer was actually given, not against a re-import of it.
     """
     skeleton = _skeleton(extra_bone)
     keyframes = tuple(
@@ -143,11 +150,12 @@ def write_capture(
     state = TimelineState(
         skeleton=skeleton,
         keyframes=keyframes,
-        fps=30.0,
+        fps=fps,
         frame_start=frames[0],
         frame_end=frames[-1],
     )
     path.write_bytes(binary.serialize(document.build_document(state)))
+    return state
 
 
 # --------------------------------------------------------------------------- #
@@ -195,6 +203,26 @@ def channel_values(action, data_path: str) -> dict:
 
 def sample(channels: dict, frame: int) -> tuple:
     return tuple(round(channels[index].evaluate(frame), 4) for index in sorted(channels))
+
+
+def key_positions(action) -> list[float]:
+    """Every distinct frame position a key sits on, exactly — never rounded.
+
+    ``key_frames`` rounds on purpose (the tool bakes on integer frames), so it
+    cannot show a capture whose keys landed on subframes. This can.
+    """
+    positions: set[float] = set()
+    for layer in action.layers:
+        for strip in layer.strips:
+            for slot in action.slots:
+                bag = strip.channelbag(slot)
+                if bag is None:
+                    continue
+                for fcurve in bag.fcurves:
+                    positions.update(
+                        round(point.co[0], 6) for point in fcurve.keyframe_points
+                    )
+    return sorted(positions)
 
 
 def paths_in(action) -> list[str]:
@@ -250,6 +278,85 @@ def same_quaternion(values, expected) -> bool:
 def same_rotation(left: dict, right: dict, frame: int) -> bool:
     """Whether two quaternion channels carry the same rotation at ``frame``."""
     return same_quaternion(sample(left, frame), sample(right, frame))
+
+
+def app_bridge_state(
+    capture_path: Path, payload_path: Path
+) -> tuple[TimelineState | None, str]:
+    """Read a capture through the application's own Blender bridge.
+
+    Returns ``(state, "")`` or ``(None, stderr_tail)``; the caller turns the
+    failure into a named check instead of an exception.
+    """
+    process = subprocess.run(
+        [
+            bpy.app.binary_path,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            str(REPO / "aimation_actor" / "adapters" / "io" / "fbx" / "blender_import.py"),
+            "--",
+            str(capture_path),
+            str(payload_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    if process.returncode != 0 or not payload_path.is_file():
+        return None, process.stderr[-1200:]
+    return state_from_payload(json.loads(payload_path.read_text(encoding="utf-8"))), ""
+
+
+def domain_drift(authored: TimelineState, reimported: TimelineState) -> tuple[float, float]:
+    """Worst translation (cm) and quaternion-component drift over the same keys."""
+    by_frame = {keyframe.frame: keyframe for keyframe in reimported.keyframes}
+    worst_translation = 0.0
+    worst_rotation = 0.0
+    for keyframe in authored.keyframes:
+        other = by_frame.get(keyframe.frame)
+        if other is None:
+            return math.inf, math.inf
+        for name, pose in keyframe.pose.items():
+            actual = other.pose[name]
+            worst_translation = max(
+                worst_translation,
+                math.dist(
+                    (pose.translation.x, pose.translation.y, pose.translation.z),
+                    (actual.translation.x, actual.translation.y, actual.translation.z),
+                ),
+            )
+            direct = max(
+                abs(left - right)
+                for left, right in zip(
+                    (pose.rotation.w, pose.rotation.x, pose.rotation.y, pose.rotation.z),
+                    (
+                        actual.rotation.w,
+                        actual.rotation.x,
+                        actual.rotation.y,
+                        actual.rotation.z,
+                    ),
+                    strict=True,
+                )
+            )
+            flipped = max(
+                abs(left + right)
+                for left, right in zip(
+                    (pose.rotation.w, pose.rotation.x, pose.rotation.y, pose.rotation.z),
+                    (
+                        actual.rotation.w,
+                        actual.rotation.x,
+                        actual.rotation.y,
+                        actual.rotation.z,
+                    ),
+                    strict=True,
+                )
+            )
+            worst_rotation = max(worst_rotation, min(direct, flipped))
+    return worst_translation, worst_rotation
 
 
 def main() -> None:
@@ -2286,6 +2393,77 @@ def main() -> None:
         and not list(folder.glob(".writer_failure.*.fbx")),
         failed_export_message,
     )
+
+    # The animator re-exports over the previous pass, and the output folder
+    # holds other files: the atomic write must replace only its own target (S9).
+    reused_path = folder / "reused_refined.fbx"
+    reused_path.write_bytes(b"previous pass")
+    neighbour = folder / "keep_me.txt"
+    neighbour.write_text("untouched", encoding="utf-8")
+    reused_ok, reused_message = export_module.export_fbx(scene, reused_path)
+    check(
+        "Export FBX replaces an existing file and leaves its folder untouched",
+        reused_ok
+        and reused_path.read_bytes().startswith(b"Kaydara FBX Binary")
+        and neighbour.read_text(encoding="utf-8") == "untouched"
+        and not list(folder.glob(".reused_refined.*.fbx")),
+        reused_message,
+    )
+    missing_ok, missing_message = export_module.export_fbx(
+        scene, folder / "no_such_folder" / "out.fbx"
+    )
+    check(
+        "Export FBX names a missing output folder instead of creating one",
+        not missing_ok
+        and "Output folder not found" in missing_message
+        and not (folder / "no_such_folder").exists(),
+        missing_message,
+    )
+
+    # ---------------------------------------------------------------- #
+    # S8: a fractional frame rate must survive the round trip
+    # ---------------------------------------------------------------- #
+    # Blender converts FBX times to frames with the *integer* ``render.fps``,
+    # so a fractional rate lands every key on a subframe (27.5 fps puts frame 2
+    # at 2.036364). Rounding those positions samples a linearly interpolated
+    # pose instead of the authored one, and reporting the scene's rate reports
+    # 24.0 for a 23.976 capture. Both are silent: the frames still look right.
+    fractional_offsets = (
+        {"Main": Vector3(x=3.0, y=2.0, z=1.0), "L_Ankle": Vector3(z=-4.0)},
+        {"Main": Vector3(x=6.0, y=4.0, z=2.0), "L_Ankle": Vector3(z=-8.0)},
+        {"Main": Vector3(x=9.0, y=6.0, z=3.0), "L_Ankle": Vector3(z=-12.0)},
+    )
+    for rate in (27.5, 23.976):
+        rate_capture = folder / f"rate_{rate}.fbx"
+        authored = write_capture(
+            rate_capture,
+            frames=(2, 9, 23),
+            angles=(10.0, 45.0, 120.0),
+            offsets=fractional_offsets,
+            fps=rate,
+        )
+        reimported, rate_detail = app_bridge_state(
+            rate_capture, folder / f"rate_{rate}_payload.json"
+        )
+        check(
+            f"a {rate} fps capture keeps its exact sparse keyframes",
+            reimported is not None and reimported.frames() == authored.frames(),
+            rate_detail
+            if reimported is None
+            else f"{reimported.frames()} != {authored.frames()}",
+        )
+        check(
+            f"a {rate} fps capture reports its own frame rate",
+            reimported is not None and abs(reimported.fps - rate) <= 1e-6,
+            rate_detail if reimported is None else f"{reimported.fps} != {rate}",
+        )
+        if reimported is not None:
+            translation_drift, rotation_drift = domain_drift(authored, reimported)
+            check(
+                f"a {rate} fps capture keeps its domain poses at the authored frames",
+                translation_drift <= 1e-3 and rotation_drift <= 5e-4,
+                f"translation={translation_drift} cm, quaternion={rotation_drift}",
+            )
     package_script = REPO / "blender_addon" / "package_extension.py"
     package_spec = importlib.util.spec_from_file_location(
         "aimation_package_extension", package_script
@@ -2470,6 +2648,129 @@ print("STAGED_SHARED_WRITER_OK")
         probe_region is not None and isinstance(probe_region.as_pointer(), int),
         str(probe_region),
     )
+
+    # -- S8: a fractional capture lands on its authored frames -------------- #
+    # Blender converts FBX times with the *integer* `render.fps`, so a 27.5 fps
+    # capture puts authored frame 2 on 2.036364. The action is stepped, so
+    # sampling frame 2 would read the *previous* key's pose — a whole key of
+    # error. The import has to divide that scale back out.
+    authored_fractional = write_capture(
+        folder / "rate_take.fbx",
+        frames=(2, 9, 23),
+        angles=(10.0, 45.0, 120.0),
+        fps=27.5,
+    )
+    props.refresh_captures(scene, bpy.context)
+    fractional_names = [item.name for item in scene.capture_items]
+    check(
+        "a fractional capture joins the list",
+        "rate_take.fbx" in fractional_names,
+        str(fractional_names),
+    )
+    if "rate_take.fbx" in fractional_names:
+        scene.capture_index = fractional_names.index("rate_take.fbx")
+        preview._deferred_load()
+        fractional = preview.source_armature()
+        fractional_action = (
+            None if fractional is None else fractional.animation_data.action
+        )
+        check(
+            "a 27.5 fps capture is imported on its authored frames",
+            fractional_action is not None
+            and key_positions(fractional_action) == [2.0, 9.0, 23.0],
+            str(
+                None
+                if fractional_action is None
+                else key_positions(fractional_action)
+            ),
+        )
+        capture_rate = (
+            None
+            if capture_scene is None
+            else capture_scene.render.fps / (capture_scene.render.fps_base or 1.0)
+        )
+        check(
+            "the capture's own scene plays at the capture's rate",
+            capture_rate is not None and abs(capture_rate - 27.5) <= 1e-6,
+            str(capture_rate),
+        )
+        if fractional_action is not None:
+            spin = channel_values(
+                fractional_action, 'pose.bones["Pelvis"].rotation_quaternion'
+            )
+            measured = (
+                tuple(round(spin[0].evaluate(frame), 5) for frame in (2, 9, 23))
+                if spin
+                else ()
+            )
+            expected = tuple(
+                round(math.cos(math.radians(angle) / 2.0), 5)
+                for angle in (10.0, 45.0, 120.0)
+            )
+            check(
+                "a 27.5 fps capture steps through the authored poses, not the previous key",
+                measured == expected,
+                f"{measured} != {expected}",
+            )
+
+        # The acceptance the verifier could not run: a full `Export FBX` at a
+        # fractional rate. The capture is on its authored frames now, so the
+        # forward bake, the return bake and the export must all keep them.
+        scene.target_rig = mirror
+        scene.mapping_items.clear()
+        mapping.link(scene, "Main", "BONE", mirror.name, "Main")
+        mapping.link(scene, "Pelvis", "BONE", mirror.name, "Pelvis")
+        mapping.link(scene, "L_Ankle", "BONE", mirror.name, "L_Ankle")
+        forward_ok, forward_message = transpose.bake(scene)
+        check(
+            "a fractional capture bakes onto the rig at its authored frames",
+            forward_ok and transpose.keyed_frames(mirror) == (2, 9, 23),
+            f"{forward_message} "
+            + str(None if not forward_ok else transpose.keyed_frames(mirror)),
+        )
+        returned_ok, returned_message = returnbake.bake(scene)
+        check(
+            "a fractional capture returns to the production skeleton",
+            returned_ok,
+            returned_message,
+        )
+        fractional_export = folder / "rate_take_refined.fbx"
+        exported_ok, exported_message = export_module.export_fbx(
+            scene, fractional_export
+        )
+        check(
+            "Export FBX writes a fractional capture",
+            exported_ok and fractional_export.is_file(),
+            exported_message,
+        )
+        exported_state, exported_detail = (
+            app_bridge_state(
+                fractional_export, folder / "rate_take_refined_payload.json"
+            )
+            if exported_ok
+            else (None, "")
+        )
+        check(
+            "an exported fractional capture re-imports at its authored frames",
+            exported_state is not None and exported_state.frames() == (2, 9, 23),
+            exported_detail
+            if exported_state is None
+            else str(exported_state.frames()),
+        )
+        check(
+            "an exported fractional capture keeps its frame rate",
+            exported_state is not None and abs(exported_state.fps - 27.5) <= 1e-6,
+            "" if exported_state is None else str(exported_state.fps),
+        )
+        if exported_state is not None:
+            export_translation, export_rotation = domain_drift(
+                authored_fractional, exported_state
+            )
+            check(
+                "an exported fractional capture keeps its domain poses",
+                export_translation <= 1e-3 and export_rotation <= 5e-4,
+                f"translation={export_translation} cm, quaternion={export_rotation}",
+            )
 
     addon.unregister()
 
