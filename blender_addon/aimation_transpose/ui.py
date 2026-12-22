@@ -248,7 +248,6 @@ class AIMATION_PT_transpose(bpy.types.Panel):
         add.index = -1
         remove_column = actions.column(align=True)
         remove_column.enabled = bool(linked) and 0 <= scene.mapping_index < linked
-        remove_column.operator_context = "EXEC_REGION_WIN"
         remove = remove_column.operator(
             "aimation.remove_mapping", text="Remove", icon="X"
         )
@@ -272,8 +271,13 @@ class AIMATION_PT_transpose(bpy.types.Panel):
         return_button = buttons.row(align=True)
         return_button.enabled = not return_refusal
         return_button.operator("aimation.return_bake", text="Return")
+        # A layout's operator_context is shared with its root layout on Blender
+        # 5.2.3: setting EXEC on a sibling column flips every later row too, so
+        # this button ran execute with an empty filepath and never opened the
+        # file dialog (L44). Keep the invoke context explicit.
         export_button = bake_box.row(align=True)
         export_button.enabled = not export_refusal
+        export_button.operator_context = "INVOKE_REGION_WIN"
         export_button.operator("aimation.export_fbx", text="Export FBX", icon="EXPORT")
 
         message = props.status(scene)
