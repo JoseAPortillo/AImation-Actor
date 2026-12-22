@@ -210,7 +210,7 @@ Contract: production joint names (`core/production_skeleton.py`), FBX convention
 | T2 | S1, S9 | inline | done | `964f8ea` + `3973574` + `2a719b7` (PR #9) — Viewer controls moved into the tool panel, the viewer window's own timeline plays/scrubs the capture, `Import Capture` single-file, capture-list `Remove`. Also `dccef35` (viewer animates, panel reachable from it) and `da89a8b` (legacy importer + `automatic_bone_orientation`). The timer clock, play button, frame slider and maximize toggle were removed by user decision (L14). RED/GREEN: `clock.frame_at` tests (advance, truncate, wrap, non-zero range start, no rate, empty and single-frame ranges); smoke checks the frame range/rate binding, the working scene restored to 24 fps / 1-250 / frame 7 after an import, and that removing a row never schedules a load of the row the clamp lands on. The window itself is a manual check. |
 | T3 | S4, S7 | inline | in progress | `a87a8a1` (PR #9), `00bea55`, `b044320`, `16a0333`, `94119fa` — Existing click-to-map surface, rig-in-viewer, picker and hover fixes; prior interactive popup/hover defects are now resolved (L26-L31). **Expanded by L32:** direct source-click then Ctrl-click target selection; editable target/source/mode columns; Add/Remove mapping rows. Route remains inline: one behavior sharing the existing mapping model, modal and UIList, with no Writer trigger. Built in `18fa2c8` (L32): smoke 165 -> 182 checks green, full pytest exit 0, `ruff check .` clean, installed-GUI probe green; assess `medium` / `under_budget`. **Rebuilt by L33:** the sidebar panel was broken by `ui_units_x`; the table is now sized for the real 280 px region, the mode is a click cell, the list grows with its rows, and `tests/test_blender_addon_layout.py` bans forced item widths — smoke 182 -> 185, pytest and ruff green; the animator confirmed the panel in the real sidebar (L33 g). Pending: the animator's interactive confirmation of the mapping gestures, the three table cells and `Add`/`Remove`. |
 | T4 | S5, S6 | inline | done | `513ab00` — see L23. Transpose bake: `retarget.py` (pure: rest offset `O`, `T = S·O`, `S = T·O⁻¹`, per-link modes, `keyed_frames`), `tests/test_blender_addon_retarget.py` (21 cases green), `transpose.py` (`problem`, `keyed_frames`, `bake`, `AIMATION_OT_transpose`), `MappingItem.mode` + `scene.mapping_index`, `mapping.link` mode preset with `_carries_ik`, `resolves` made public, `AIMATION_UL_links` + the Transpose box. Route evidence: one understood unit, no Writer trigger reason; the math was settled by six throwaway bpy probes recorded in L22. RED/GREEN: smoke 103 -> 143 checks, mutation-tested (6 of 9 caught, the 3 that survived and why in L23), full pytest 526 green, `ruff check .` clean. Pending: the animator's interactive retest after the install sync. Follow-up `8e8e593` (L24): the independent verifier's blocker — a failed bake left the half-built action behind — plus axis-angle restore; smoke 143 -> 149 checks, retarget cases 21 -> 23. |
-| T5 | S8 | inline | in progress | `351700a` (initial bake) + `b54ad80` (return-bake correction) + `265158b` (direct shared-writer export checkpoint) + `1b6e79d` (fractional-rate correction) — see L36-L41. The independent targeted recheck met B1-B4; Blender 5.2.3 smoke passes 258 checks, pytest 584, and Ruff is clean. The installed extension matches all 27 staged files by SHA-256, with no `__pycache__`. Pending: the animator's interactive `Export FBX` check after restarting Blender and a fresh native review of the follow-up candidate. |
+| T5 | S8 | inline | in progress | `351700a` (initial bake) + `b54ad80` (return-bake correction) + `265158b` (direct shared-writer export checkpoint) + `1b6e79d` (fractional-rate correction) + `61bbadd` (export dialog fix, L44) - see L36-L41, L44. The independent targeted recheck met B1-B4; Blender 5.2.3 smoke passes 258 checks, pytest 598 collected and green, and Ruff is clean. The installed extension matches all 27 staged files at `61bbadd` by SHA-256, with no `__pycache__`. Pending: the animator's interactive `Export FBX` check after restarting Blender (the open session still holds the pre-fix panel) and a native review of `5064d3a` whose reviewers the host relay will accept. |
 | T6 | S1 | inline | done | this work unit - **L34: the isolated viewer window removed.** `preview.py` keeps the capture scene and gains `show_capture`/`hide_capture`/`hold_target_rig`/`release_target_rig`/`tag_redraw`; `open_window`, `viewer_window`, `_shares_layout`, `_configure_viewports`, `frame_viewer`, `_frame_objects`, `_extent_points`, `AIMATION_OT_open_viewer` and the panel's viewer box are gone, as are `preview_frame`/`preview_rest`/`preview_owner`, their RNA callbacks, `props.owner_of` and the `frame_change_pre` handler; `PREVIEW_SCENE` -> `CAPTURE_SCENE`. `transpose.bake` lost its `_restore`/`rest_was` no-op (the capture is never in `REST` after `hide_capture`). Route inline: one understood change inside the existing mapping model, no Writer trigger. RED/GREEN: smoke 185 -> 184 checks; full pytest green; `ruff check .` clean. `14d7b11`; assess `medium` / `under_budget`. |
 | T7 | S4, S9 | inline | done | this work unit - **L35: a Ctrl-click that links nothing says why.** `picking.nearest_segment` (pure, pytest-covered) answers "closest bone and how far"; `mapping._pick_threshold` became the one definition of the click radius, shared by the pick and by the message, so the number in the panel is the number the pick compared against; `_miss_reason` replaced the single sentence every failure printed with four separate causes, and the normal-click miss stopped telling the animator to Ctrl-click. Route inline: one behaviour on the existing modal, no Writer trigger. RED/GREEN: the new smoke block drives the real `_bone_under` -> `_pick` -> `picking` chain against an armature with a world transform (the old block stubbed `_bone_under`, so the geometry was never exercised); against the previous `mapping.py` both message checks fail with the exact text the animator reported. Smoke 184 -> 187 checks; full pytest green; `ruff check .` clean. `5fb1140`; assess `medium` / `under_budget` over the open slice from `f0c6768`, so no review was due and none was started. |
 
@@ -1762,3 +1762,99 @@ independently green.**
   acceptance. The interactive `Export FBX` acceptance also remains pending.
   Scratch `C:\Users\josea\AppData\Local\Temp\opencode\verify-fractional-followup-1`
   was removed by the parent.
+
+L43 (2026-12-22, user instruction verbatim: *"el export de fbx vamos a
+anularlo, tenemos el exportador de blender y usaremos esa opcion que ya esta
+hecha y funciona."*; after the evidence the user replied verbatim:
+*"Entiendo y tienes razón, seguimos con el plan"*) — **the FBX export stays;
+the native review of the follow-up candidate is blocked by the host's review
+transport.**
+  (a) **Proposal and evidence.** The animator proposed cancelling the add-on's
+  `Export FBX` and using Blender's own exporter. The repo's measured facts
+  (L36 c, AGENTS.md) say `bpy.ops.export_scene.fbx` with `bake_anim=False`
+  writes 0 `AnimationCurve` nodes, baking writes one key per frame and the
+  default simplify factor invents keys; the app's refined-FBX import would
+  receive a dense timeline instead of the golden poses. The animator accepted
+  and the existing plan stands.
+  (b) **Native review, full candidate.** RDD is on (`gentle-ai review mode
+  status`: on, decided by global). Assessment over `f0c6768..5064d3a`
+  (`--committed-only`) returned `risk: high` (`process_boundary` on
+  `blender_addon/aimation_transpose/export.py`), `review_due: true`, 23 paths /
+  4201 changed lines. The preflight (`--lenses=risk,resilience,reliability`)
+  returned a START; executing it returned `lens_context_budget_exceeded` in
+  preflight — the candidate's reviewer evidence exceeds the native context
+  budget, `mutation_outcome: not_started`, no authority created. The tool
+  directs splitting into smaller candidates.
+  (c) **Native review, reduced candidate.** Assessed the last commit `5064d3a`
+  (`--base-ref=HEAD~1 --committed-only`, 6 files / 192 lines): preflight
+  returned its own START with a `gentle-ai.review-integration.consent/v3`
+  envelope (risk `medium`, lenses `review-risk,review-reliability`). The
+  animator chose *granted*; START created lineage `review-b02c6de869cdc9c6`
+  (state `reviewing`, revision `sha256:a516d276...`, correction budget 96). The
+  bound STATUS returned the `collect` transition with two reviewer slots
+  (`review-risk` order 0, `review-reliability` order 1).
+  (d) **Blocker.** Both subagent launches (each `agent` and `prompt` copied
+  exactly from its `provider_task`) returned
+  `opencode_review_transport_relay_refused (reason: relay_unavailable)` with
+  empty content. The bound STATUS re-offered the same two slots; a second
+  identical launch pair was refused the same way. No reviewer result exists,
+  nothing was submitted to `review.capture-result`, no acknowledgement was
+  attempted; the lineage stays `reviewing` and the candidate is not approved.
+  This is the same class of host-side failure as the L41(d) attempt.
+  (e) **Pending.** The interactive `Export FBX` acceptance (animator, after
+  restarting Blender) and a native review whose lens agents can actually be
+  dispatched (the host relay is unavailable in this runtime). The pending slice
+  remains `f0c6768..5064d3a`; the split candidate is `5064d3a` over base
+  `1b6e79d` (base tree `65cb0f48...`). No code changed, nothing committed or
+  pushed.
+
+L44 (2026-12-22, user reports verbatim: *"al intentar exportar el fbx me pide
+  que defina un archivo de salida, pero no veo donde poder definirlo."* and
+  *"no aparece la ventana, solo el mensaje: choose and FBX output path al pie
+  del UI aimation"*) - **the Export FBX button never opened its dialog because
+  a sibling layout's `operator_context` flipped it to EXEC; fixed in
+  `61bbadd`.**
+  (a) **Root cause.** `UILayout.operator_context` is shared with the root
+  layout, not local to the sub-layout it is set on (Blender 5.2.3). In
+  `AIMATION_PT_transpose.draw`, `remove_column.operator_context =
+  "EXEC_REGION_WIN"` (`ui.py:251` before the fix) flipped the root layout and
+  every later row; a headful probe of the real draw read `PROBE
+  export_button_ctx EXEC_REGION_WIN` for the export row. In EXEC context the
+  click ran `AIMATION_OT_export_fbx.execute` with an empty `filepath`, so
+  `export_fbx` reported `Choose an FBX output path` (`export.py:307`) in the
+  panel footer and no file browser ever opened - exactly the animator's report.
+  Direct invocations in `INVOKE_DEFAULT` and in the panel's own
+  `INVOKE_REGION_WIN` context always opened the file browser, which is why
+  every earlier probe missed it. A second probe confirmed setting INVOKE on a
+  row immediately before adding its operator restores that operator's context
+  (`PROBE export_after INVOKE_REGION_WIN`).
+  (b) **Fix.** Removed the `EXEC_REGION_WIN` assignment from `remove_column`
+  (`AIMATION_OT_remove_mapping` has only `execute`, so it behaves the same in
+  invoke context) and pinned `export_button.operator_context =
+  "INVOKE_REGION_WIN"` before adding `aimation.export_fbx`. Landed as
+  `61bbadd` (2 files: `ui.py` + new static guard
+  `tests/test_blender_addon_operator_context.py`; 115 insertions, 1 deletion).
+  (c) **Guard.** The new test bans any `EXEC_REGION_WIN` assignment across the
+  add-on modules and requires the export button's layout to set
+  `INVOKE_REGION_WIN` before adding its operator. Evaluated through the
+  test's own AST predicates against `HEAD`'s `ui.py`, it reports the EXEC
+  assignment at line 251 and `pinned=False` (the RED case); after the fix both
+  tests pass. Full pytest: 598 collected, all passed (the known load-sensitive
+  `test_a_timed_out_worker_is_terminated_not_orphaned` flaked in one full run
+  and passed alone and in the rerun); Blender 5.2.3 headless smoke: 258 checks,
+  `SMOKE PASSED (0 failure(s))`; `ruff check .` clean.
+  (d) **Installed sync.** Re-staged with `blender_addon/package_extension.py`
+  into `%APPDATA%\Blender Foundation\Blender\5.2\extensions\user_default\
+  aimation_transpose`: 27 files, 0 SHA-256 mismatches, no `__pycache__`. The
+  animator's open Blender session still holds the pre-fix `ui.py` in memory
+  until restarted.
+  (e) **Assessment.** `gentle-ai review assess --base-ref=HEAD~1
+  --committed-only` over `61bbadd`: risk `medium` (`executable_change`,
+  `ui.py`), 2 paths / 116 changed lines, `review_due: false`,
+  `review_due_reason: under_budget` - no native review due for this commit.
+  (f) **Native review of `5064d3a` (L43 d) still blocked.** The bound STATUS
+  (`review-status4.json`) re-offered the same two reviewer slots; a third
+  launch pair was refused identically with
+  `opencode_review_transport_relay_refused (reason: relay_unavailable)`. No
+  capture submitted, lineage `review-b02c6de869cdc9c6` remains `reviewing`,
+  candidate not approved.
