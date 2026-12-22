@@ -74,6 +74,36 @@ def test_header_and_global_settings(sample_state: TimelineState) -> None:
     assert _global_setting(parsed, "UnitScaleFactor") == pytest.approx(1.0)  # centimetres
 
 
+@pytest.mark.parametrize(
+    ("fps", "time_mode"),
+    [
+        (24.0, 11),
+        (25.0, 10),
+        (30.0, 6),
+        (48.0, 5),
+        (60.0, 3),
+        (27.5, 0),
+        (23.976, 0),
+        (23.98, 0),
+        (29.97, 0),
+        (59.94, 0),
+    ],
+)
+def test_a_near_match_rate_writes_custom_time_mode(
+    sample_state: TimelineState, fps: float, time_mode: int
+) -> None:
+    """A standard ``TimeMode`` overrides ``CustomFrameRate`` in Blender.
+
+    Measured on 5.2.3: a 23.976 capture written with ``TimeMode`` 24 imports as
+    exactly 24.0 fps, so every key lands on a subframe and the rate is reported
+    wrong. Only an exact standard rate may claim its standard mode.
+    """
+    parsed = _parse(dataclasses.replace(sample_state, fps=fps))
+
+    assert _global_setting(parsed, "TimeMode") == time_mode
+    assert _global_setting(parsed, "CustomFrameRate") == pytest.approx(fps)
+
+
 def test_models_follow_the_hierarchy_root_first(sample_state: TimelineState) -> None:
     parsed = _parse(sample_state)
     objects = parsed["Objects"]

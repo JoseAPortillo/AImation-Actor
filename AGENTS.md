@@ -47,6 +47,9 @@ aimation_actor/
     └── ai/                     # hmr2_adapter.py, condmdi_adapter.py
 tests/                          # unit tests for core and ports
 assets/                         # icons, styles, sample data
+blender_addon/                  # GPL Blender extension: the retarget tool
+└── aimation_transpose/         # capture viewer + control-rig transposition (FR-RET)
+    └── tests/                  # headless bpy smoke (needs a Blender install)
 ```
 
 ## Tech stack
@@ -99,6 +102,63 @@ splitting the read and write paths:
   fcurve keyframe times, each recorded as a full pose snapshot.
 - **Precision:** Blender keeps transforms in float32, so a read/write round trip
   is exact only to ~1 ULP of the magnitude (~1.2e-4 at 1000 cm).
+- **Stepped tangents do not survive a Blender import.** The writer emits
+  `KeyAttrFlags = 24836` (CONSTANT), and the file is genuinely stepped, but
+  Blender's importer never reads that field: its own source says *"Currently,
+  linear interpolation is assumed, but FBX does store how keyframes should be
+  interpolated"* (`import_fbx.py:716`). Anything that imports a capture into
+  Blender must re-assert `interpolation = 'CONSTANT'` on the loaded keyframes
+  (the add-on does this in `preview._make_stepped`) or it will display
+  in-between poses the animator never keyed. Reading keyed frames directly, as
+  the read bridge does, is unaffected.
+- **Two import conventions, on purpose.** The add-on imports captures through
+  the legacy importer (`bpy.ops.import_scene.fbx`) with
+  `automatic_bone_orientation=True`, because at its default the importer keeps
+  the FBX-authored axes and draws the skeleton inside-out (measured on a
+  synthetic capture: the `Pelvis` bone, whose rest offset goes down from the
+  hips, spans y 90 → 170 with the flag off and y 90 → 10 with it on). The
+  application's read bridge (`adapters/io/fbx/blender_import.py`) keeps the
+  importer's defaults: every documented round trip (FR-IMP-01/02, FR-EXP-02) was
+  validated against the armature-space basis that convention produces, so
+  changing the bridge means re-validating `transform.py`, not just flipping a
+  flag. **The return bake lives with this split and cannot undo it.** It writes
+  into the production skeleton (`blender_addon/aimation_transpose/returnbake.py`)
+  — the armature the capture was imported into, so names, hierarchy and the
+  `Main` root survive by construction — and the two paths do not agree on bone
+  axes by design. That is why it must never hand the application a bridge
+  payload: measured on `jace_prores_6s.fbx`, the same file imported both ways has
+  identical bone names and hierarchy and identical `rest_q` for `Main`/`Pelvis`,
+  but `L_Hip`'s is `[1,0,0,0]` with the add-on's flag and `[0,1,0,0]` with the
+  bridge's defaults, and through `state_from_payload` the domain deltas reach
+  `79.7` cm of translation and `1.13` in quaternion terms — a payload from the
+  add-on's armature would write a broken skeleton. The return bake also applies
+  the rest-offset inverse while still in rig armature space, then converts back:
+  `convert⁻¹ · (T_pose · O⁻¹)`. Since it replaces the capture's Action, it
+  carries forward every old curve outside the mapped links' owned channels;
+  otherwise a rotation-only link or unmapped bone silently loses captured
+  translation/animation. Its `Export FBX` operator reads the original capture
+  through the application's default-convention bridge, converts each returned
+  bone pose by its rest matrices, then calls the same `BlenderFbxAdapter.save`
+  implementation. Package the add-on with
+  `blender_addon/package_extension.py`; the staged `_shared/aimation_actor`
+  modules are byte-for-byte copies of the application's writer and bridge. Do
+  not install an unstaged extension source tree when validating export.
+- **Blender's exporter cannot write this tool's FBX, measured on 5.2.3.** With
+  `bake_anim=False` (and `bake_anim_use_all_actions=False`) the exported file
+  contains **0** `AnimationCurve` nodes — reproduced on an armature with three
+  keys, on a plain object's location action, and on a re-export of the real
+  capture `jace_prores_6s.fbx` (authored `[6,17,31,47,59,71,78,86,100]` → 0
+  curves). With baking on it writes one key per frame (234 curves, frames 0-75
+  for a 9-key capture), and at its default `bake_anim_simplify_factor=1.0` it
+  invents keys (authored `[1,5,9]` → frames 0, 3, 4, 7, 8). `KeyAttrFlags =
+  24836` (CONSTANT) *does* survive, so only the key **times** are destroyed. The
+  add-on therefore ends at the baked, `CONSTANT` production skeleton; writing the
+  file is still the application's own writer's job, and the hand-off between the
+  two is an open decision (feature doc L36), not something to improvise.
+- **`bpy.ops.wmf.fbx_import` is a name without an operator** in 5.2.3
+  (factory-startup): the attribute exists but resolving its RNA raises
+  `KeyError: get_rna_type("WMF_OT_fbx_import") not found`. The legacy importer is
+  the one that runs, and the only one carrying `automatic_bone_orientation`.
 - **Limitation:** `JointData.rest_translation` is a parent-frame `Lcl` offset and
   the domain assumes identity bind rotations. Animation round-trips exactly, but a
   foreign rig with rotated bind orientations has no faithful bind *pose* here.
@@ -228,6 +288,20 @@ need to activate:
 .\.venv\Scripts\python.exe -m pytest
 ```
 
+The Blender add-on's `bpy` shell cannot run under that interpreter. Its logical
+halves (`captures.py`, `picking.py`) are covered by the normal pytest run; the
+rest is a headless smoke against a real Blender install:
+
+```powershell
+& "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" `
+    --background --factory-startup --python-exit-code 1 `
+    --python blender_addon\tests\headless_smoke.py
+```
+
+It is self-contained (it writes its own captures with the repository's writer).
+A secondary window cannot be opened in `--background`, so the viewer window
+itself stays a manual check — the same posture as the FBX read bridge.
+
 ## Engineering principles (required)
 
 Every change must respect these principles. They are not optional polish — they
@@ -291,3 +365,104 @@ are the bar for a change to be acceptable.
 - `tests/` covers `core/`, `ports/`, and the pure-Python parts of the FBX
   adapter (codec, node tree, conversions, JSON → domain). The Blender subprocess
   path needs a Blender install, so it is exercised manually, not in CI.
+- The Blender add-on follows the same split: `blender_addon/aimation_transpose/`
+  keeps `bpy`-free modules (`captures.py`, `picking.py`, and the retarget math)
+  importable by path so `tests/` covers them without Blender, while everything
+  touching `bpy` is proven by `blender_addon/tests/headless_smoke.py`. Never
+  import the add-on package as a package from pytest — its `__init__` imports
+  `bpy`.
+- **The add-on opens no window** (user decision 2026-12-01, L34). The isolated
+  viewer window that showed the capture skeleton on its own is gone: it added
+  nothing the animator's own viewport does not give them. The capture now lives
+  in its own scene that is **never displayed** — that scene exists so the bake
+  can `frame_set` the capture without moving the animator's playhead or
+  re-evaluating their rig — and a mapping session links the armature *in
+  addition* into the animator's scene in bind pose, unlinking it on finish and
+  recording the owning scene **by name** so an object the animator owns is never
+  removed. The session no longer touches the rig's parenting or collection at
+  all: the rig is already in their scene, so `hold_target_rig` /
+  `release_target_rig` only save and restore its `pose_position`. The session
+  clock went with the window (`preview_frame`, `preview_rest`, `preview_owner`,
+  their RNA callbacks, `props.owner_of` and the `frame_change_pre` handler);
+  `PREVIEW_SCENE` became `CAPTURE_SCENE`, and `tag_viewer_redraw` became
+  `tag_redraw`, which tags the `VIEW_3D` areas of every window because the
+  capture is drawn in whichever one the animator is working in.
+  `tests/test_blender_addon_window.py` bans any viewer name and any assignment to
+  a `Window` property across the package, without needing Blender.
+- **Blender window facts the add-on depends on** (all measured on 5.2.3):
+  `Window.scene` and `Window.view_layer` are writable; `Window.width`, `height`,
+  `x` and `y` are **read-only** and there is no resize operator, so a script
+  cannot size a window. `bpy.data.screens.new` and `Screen.copy` do not exist,
+  so a second window cannot be given a private layout — and because `Area`
+  objects belong to the `Screen`, not the `Window`, anything that changes
+  shading or `region_3d` of a shared screen rewrites the animator's own
+  viewport. The classes are `View3DShading` / `View3DOverlay` (not
+  `SpaceShading` / `SpaceOverlay`). In `--background` there is one window and
+  `wm.window_new` fails its poll, so window behaviour is only ever a manual
+  check. These facts are kept because they are why the window never comes back:
+  it could not be sized, and it could not have a private layout, so every attempt
+  to make it useful rewrote the animator's own viewport.
+- **A panel cannot widen itself.** `UILayout.ui_units_x` reads like "make this
+  layout this wide", and its own description is *"Fixed size along the X for items
+  in this (sub)layout"*: inside a panel's `draw` it forces the width of **every
+  item** the layout builds, so a value wider than the region pushes labels past the
+  edge, leaves the panel tall enough to scroll and preserves a healthy Python test
+  run while it does it (the broken transposition sidebar, L33). `Panel.bl_ui_units_x`
+  is not the answer either — it sizes popup panels only. Column widths come from
+  `layout.split(factor=...)`, which divides the width the region actually has, and
+  `tests/test_blender_addon_layout.py` fails on any `ui_units_x`/`ui_units_y`
+  assignment without needing Blender at all. The sidebar's default width is **280
+  px** (measured in a 1200×900 window): two ~70 px names plus a mode column is the
+  whole budget, so names truncate with an ellipsis and stay readable in their own
+  selector.
+- **A panel can never host the 3D view.** Panels draw inside a region of type
+  `UI`; `VIEW_3D` is an **area** type and areas own their regions, so an
+  embedded viewport at any sidebar width is not a missing feature but a platform
+  impossibility (`bpy.types.Panel` has no `maximized` property either). What a
+  panel *can* own is the viewer's controls, and what it cannot do is scale the
+  3D view with the tab. `wm.window_fullscreen_toggle` exists
+  (`WM_OT_window_fullscreen_toggle`) and `screen.screen_full_area`
+  (`SCREEN_OT_screen_full_area`) exists for areas, but `Window` exposes **no
+  readable fullscreen state**, so any maximize control is a blind toggle. The
+  viewer this bullet used to describe no longer exists (L34) — the capture is
+  drawn in the animator's own viewport during a mapping session — but the
+  impossibility itself stands, and it is the reason a "3D view inside the panel"
+  request can only ever be answered with a viewport of its own.
+- **Bone colours and the search popup, measured on 5.2.3** (they shape the
+  click-to-map surface): `BoneColor` exposes `palette` (writable, including
+  `CUSTOM`), `is_custom` (**read-only**) and `custom` — a **read-only pointer**
+  to a `ThemeBoneColorSet`, whose `.normal` is what actually takes the colour:
+  `bone.color.palette = "CUSTOM"; bone.color.custom.normal = (r, g, b)`.
+  Colours round-trip through 8-bit theme storage (0.35 reads back 0.3529), so
+  comparisons need a tolerance. `Bone.color` and `PoseBone.color` are separate
+  storages. `Armature.show_bone_colors` gates the display. A searchable popup is
+  `window_manager.invoke_search_popup(self)` on an operator carrying
+  `bl_property` + a dynamic `EnumProperty(items=callback)` (the pattern Blender's
+  own `ui_translate/update_addon.py` uses — and that file's own comment warns the
+  callback's `self` is not the operator's `self`). Freeze the list in `invoke`
+  and let the callback only read that snapshot: the context Blender hands an
+  enum callback is not the one `invoke` ran with, so anything the callback
+  re-resolves from it (an owning scene, for instance) can come back empty and
+  the popup draws no rows. In `--background` a dynamic enum is never evaluated
+  at all — the callback is not called and `enum_items` reads empty — so popup
+  contents are only ever a manual check, and refusal logic belongs in a plain
+  function the smoke can call. **`from __future__ import annotations` breaks any
+  callback written inside a property annotation**: the annotation stays a
+  *string*, and the function Blender builds from it runs in a namespace that does
+  not carry the module's own bindings, so
+  `items=lambda self, context: _items(self, context)` raises
+  `NameError: name '_items' is not defined` every time it runs. Blender swallows
+  it, so the surface draws nothing while Python-side checks stay green — a search
+  popup opened with zero rows for three sessions because of exactly this
+  (measured on 5.2.3). Names resolved while the annotation is *evaluated*
+  (`default=SOME_CONSTANT`, `update=_on_folder`) are fine either way, and
+  definition order does not matter: a helper defined *above* the class fails like
+  one defined below it, so the future import is the whole story. A module whose
+  property annotation needs a callback must therefore either drop the future
+  import or pass a module-level function reference instead of a lambda, and
+  `tests/test_blender_addon_annotations.py` enforces it without Blender. And a
+  modal operator can only be
+  invoked interactively: in `--background`,
+  `bpy.ops.<id>('INVOKE_DEFAULT')` prints *"Invalid operator call"* and returns
+  `{'PASS_THROUGH'}` without ever reaching `invoke`, so modal refusal conditions
+  belong in a plain, directly-testable function.
